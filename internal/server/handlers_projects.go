@@ -28,13 +28,26 @@ type projectJSON struct {
 	AutoPush              bool   `json:"autoPush"`
 	PreviewDisabled       bool   `json:"previewDisabled"`
 	VercelEnabled         bool   `json:"vercelEnabled"`
-	GitHubTab             string `json:"githubTab"`
-	Ephemeral             bool   `json:"ephemeral"`
-	CreatedAt             int64  `json:"createdAt"`
-	UpdatedAt             int64  `json:"updatedAt"`
+	// VercelMode is the resolved selector value ("auto" when unset): "auto"
+	// shows the header button while the workspace has a vercel.json.
+	VercelMode     string `json:"vercelMode"`
+	HasVercelJSON  bool   `json:"hasVercelJson"`
+	VercelProject  string `json:"vercelProject,omitempty"`
+	GitHubTab      string `json:"githubTab"`
+	Ephemeral      bool   `json:"ephemeral"`
+	CreatedAt      int64  `json:"createdAt"`
+	UpdatedAt      int64  `json:"updatedAt"`
 }
 
 func toProjectJSON(p *store.Project) projectJSON {
+	mode := p.VercelMode
+	if mode == "" {
+		mode = "auto"
+	}
+	// Auto mode keys off the workspace: a vercel.json means the project is
+	// meant for Vercel, so the button (and the agent's deploy tools) appear
+	// without the user flipping anything.
+	_, vercelJSONErr := os.Stat(filepath.Join(p.Path, "vercel.json"))
 	return projectJSON{
 		ID:                    p.ID,
 		Name:                  p.Name,
@@ -44,7 +57,10 @@ func toProjectJSON(p *store.Project) projectJSON {
 		Instructions:          p.Instructions,
 		AutoPush:              p.AutoPush,
 		PreviewDisabled:       p.PreviewDisabled,
-		VercelEnabled:         p.VercelEnabled,
+		VercelEnabled:         mode == "on" || (mode == "auto" && vercelJSONErr == nil),
+		VercelMode:            mode,
+		HasVercelJSON:         vercelJSONErr == nil,
+		VercelProject:         p.VercelProject,
 		GitHubTab:             p.GitHubTab,
 		Ephemeral:             p.Ephemeral,
 		CreatedAt:             p.CreatedAt,
@@ -65,8 +81,14 @@ func (s *Server) handleUpdateProject(w http.ResponseWriter, r *http.Request) {
 		AutoPush        *bool   `json:"autoPush"`
 		PreviewDisabled *bool   `json:"previewDisabled"`
 		VercelEnabled   *bool   `json:"vercelEnabled"`
+	// "auto", "on" or "off" for the Vercel button and agent deploy tools;
+	// empty leaves it unchanged.
+	VercelMode *string `json:"vercelMode"`
 		// "auto", "on" or "off"; empty leaves it unchanged.
 		GitHubTab *string `json:"githubTab"`
+		// Clearing ephemeral converts a scratch project into a permanent one
+		// so it stops being swept by the idle auto-archive.
+		Ephemeral *bool `json:"ephemeral"`
 	}
 	if !decodeJSON(w, r, &body) {
 		return
@@ -109,8 +131,29 @@ func (s *Server) handleUpdateProject(w http.ResponseWriter, r *http.Request) {
 			s.previews.Stop(p.ID)
 		}
 	}
-	if body.VercelEnabled != nil {
-		if err := s.st.UpdateProjectVercelEnabled(p.ID, *body.VercelEnabled); err != nil {
+	if body.VercelMode != nil {
+		mode := strings.TrimSpace(*body.VercelMode)
+		switch mode {
+		case "", "auto", "on", "off":
+		default:
+			writeError(w, http.StatusBadRequest, `vercelMode must be "auto", "on" or "off"`)
+			return
+		}
+		if mode == "auto" {
+			mode = ""
+		}
+		if err := s.st.UpdateProjectVercelMode(p.ID, mode); err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+	} else if body.VercelEnabled != nil {
+		// Older clients still send the boolean; it maps onto the same
+		// selector the new UI writes.
+		mode := "off"
+		if *body.VercelEnabled {
+			mode = "on"
+		}
+		if err := s.st.UpdateProjectVercelMode(p.ID, mode); err != nil {
 			writeError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
@@ -127,6 +170,12 @@ func (s *Server) handleUpdateProject(w http.ResponseWriter, r *http.Request) {
 			mode = ""
 		}
 		if err := s.st.UpdateProjectGitHubTab(p.ID, mode); err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+	}
+	if body.Ephemeral != nil {
+		if err := s.st.UpdateProjectEphemeral(p.ID, *body.Ephemeral); err != nil {
 			writeError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
@@ -286,6 +335,71 @@ func deriveName(description string) string {
 		return string(r[:48]) + "…"
 	}
 	return line
+}
+
+// handleArchiveProject hides a whole project — every session at once — from
+// the dashboard. Nothing is deleted; unarchive restores it.
+func (s *Server) handleArchiveProject(w http.ResponseWriter, r *http.Request) {
+	p := s.projectOr404(w, r)
+	if p == nil {
+		return
+	}
+	// A hidden project has no page to watch its preview, so stop it rather
+	// than leaving an orphaned process running.
+	s.previews.Stop(p.ID)
+	if err := s.st.SetProjectArchived(p.ID, true); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// handleUnarchiveProject restores an archived project. An ephemeral project
+// is made permanent on restore: it was archived for going idle, so restoring
+// it as-is would let the very next sweep hide it again.
+func (s *Server) handleUnarchiveProject(w http.ResponseWriter, r *http.Request) {
+	p := s.projectOr404(w, r)
+	if p == nil {
+		return
+	}
+	if p.Ephemeral {
+		if err := s.st.UpdateProjectEphemeral(p.ID, false); err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+	}
+	if err := s.st.SetProjectArchived(p.ID, false); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+			return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// handleListArchivedProjects lists the owner's archived projects for the
+// dashboard's archived view.
+func (s *Server) handleListArchivedProjects(w http.ResponseWriter, r *http.Request) {
+	var projects []*store.Project
+	var err error
+	if s.cfg.AuthDisabled {
+		projects, err = s.st.ListArchivedProjects()
+	} else {
+		projects, err = s.st.ListArchivedProjectsByOwner(s.currentUser(r).ID)
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	type item struct {
+		ID        string `json:"id"`
+		Name      string `json:"name"`
+		Ephemeral bool   `json:"ephemeral"`
+		UpdatedAt int64  `json:"updatedAt"`
+	}
+	out := []item{}
+	for _, p := range projects {
+		out = append(out, item{ID: p.ID, Name: p.Name, Ephemeral: p.Ephemeral, UpdatedAt: p.UpdatedAt})
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 func (s *Server) handleGetProject(w http.ResponseWriter, r *http.Request) {

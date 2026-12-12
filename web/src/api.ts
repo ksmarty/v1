@@ -378,10 +378,16 @@ export const api = {
   // Projects
   listProjects: () => request<Project[]>('/api/projects'),
   activeProjects: () => request<{ active: string[]; sessions: string[] }>('/api/projects/active'),
+  archivedProjects: () =>
+    request<{ id: string; name: string; ephemeral: boolean; updatedAt: number }[]>(
+      '/api/projects/archived',
+    ),
+  archiveProject: (id: string) => post<void>(`/api/projects/${id}/archive`, {}),
+  unarchiveProject: (id: string) => post<void>(`/api/projects/${id}/unarchive`, {}),
   createProject: (body: { name?: string; description?: string; ephemeral?: boolean }) =>
     post<Project>('/api/projects', body),
   getProject: (id: string) => request<Project>(`/api/projects/${id}`),
-  updateProject: (id: string, body: { name?: string; previewCommand?: string; instructions?: string; autoPush?: boolean; previewDisabled?: boolean; vercelEnabled?: boolean; githubTab?: 'auto' | 'on' | 'off' }) =>
+  updateProject: (id: string, body: { name?: string; previewCommand?: string; instructions?: string; autoPush?: boolean; previewDisabled?: boolean; vercelEnabled?: boolean; vercelMode?: 'auto' | 'on' | 'off'; githubTab?: 'auto' | 'on' | 'off'; ephemeral?: boolean }) =>
     patch<Project>(`/api/projects/${id}`, body),
   deleteProject: (id: string) => request<void>(`/api/projects/${id}`, { method: 'DELETE' }),
   importProject: (repoUrl: string, name?: string) =>

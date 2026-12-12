@@ -571,7 +571,15 @@ func (s *Server) runHarnessTurn(ctx context.Context, p *store.Project, params ag
 	// The request id is what makes a resubmit idempotent: the sidecar keeps the
 	// submission record under it, so a duplicate never runs the turn twice.
 	requestID := fmt.Sprintf("v1-%d", time.Now().UnixNano())
-	if _, err := bridge.Submit(ctx, sidecarID, requestID, harnessUserContent(params.Message, params.Attachments), "queue"); err != nil {
+	content := harnessUserContent(params.Message, params.Attachments)
+	// A background job that finished after the previous turn closed was
+	// persisted but never delivered to the durable conversation, so the model
+	// would start this turn with amnesia about a command it started. The rows
+	// ride in ahead of the user's message instead of a second generation.
+	if note := harnessPendingBackground(params.Store, p.ID, params.SessionID); note != "" {
+		content = harnessPrependText(content, note)
+	}
+	if _, err := bridge.Submit(ctx, sidecarID, requestID, content, "queue"); err != nil {
 		return nil, err
 	}
 	return s.consumeHarnessTurn(ctx, bridge, sidecarID, q, runner, params, model, emit)
@@ -607,6 +615,61 @@ func harnessKeepUserTurns(st *store.Store, projectID, sessionID string) int {
 		users = 0
 	}
 	return users
+}
+
+// harnessPendingBackground collects background results that landed in the
+// transcript after the previous turn ended. The durable conversation never saw
+// them: a job finishing after a turn closed is persisted (by the turn's defer or
+// the completion callback) but nothing steers it into the sidecar, so without
+// this the model starts the next turn never learning how its command ended.
+// Rows are read backwards from the transcript's tail until the last assistant
+// reply: anything the previous turn answered sits above that row and was
+// already delivered mid-turn by pollBackground.
+func harnessPendingBackground(st *store.Store, projectID, sessionID string) string {
+	if st == nil {
+		return ""
+	}
+	msgs, err := st.ListMessages(projectID, sessionID)
+	if err != nil {
+		return ""
+	}
+	var out []string
+	for i := len(msgs) - 1; i >= 0; i-- {
+		m := msgs[i]
+		if m.Role == "assistant" {
+			break
+		}
+		if m.Role == "user" && agent.MarkerName(m.ToolJSON) == "background" && strings.TrimSpace(m.Content) != "" {
+			out = append([]string{m.Content}, out...)
+		}
+	}
+	if len(out) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString("[v1] A background command from the previous turn finished after that turn ended. Its result follows, delivered here so it is not lost:")
+	for _, t := range out {
+		b.WriteString("\n\n")
+		b.WriteString(scrubHarnessText(t))
+	}
+	b.WriteString("\n\nNow, the user's new message:")
+	return b.String()
+}
+
+// harnessPrependText puts a preamble in front of a submission's content parts,
+// whichever shape harnessUserContent produced.
+func harnessPrependText(content any, note string) any {
+	switch c := content.(type) {
+	case string:
+		return note + "\n\n" + c
+	case []harness.InputPart:
+		parts := make([]harness.InputPart, 0, len(c)+1)
+		parts = append(parts, harness.InputPart{Type: "text", Text: note})
+		parts = append(parts, c...)
+		return parts
+	default:
+		return content
+	}
 }
 
 // reconcile brings the client's view in line with the text pi-durable actually
@@ -1184,6 +1247,19 @@ func (s *Server) consumeHarnessTurn(ctx context.Context, bridge *harness.Bridge,
 			if bridge != nil {
 				if err := bridge.Steer(ctx, sidecarID, reqID, r.Text); err != nil {
 					log.Printf("harness: background result injection failed: %v", err)
+					// The result was already drained from the manager, so the
+					// transcript is the only place left to keep it: persist it
+					// now and the next turn's submission preamble
+					// (harnessPendingBackground) delivers it to the model
+					// instead of the result vanishing with the queue.
+					if r.MessageID == 0 && s != nil && s.st != nil && params.Project != nil {
+						flushRound()
+						if msgID, addErr := s.st.AddInjectedMessage(params.Project.ID, params.SessionID, r.Text, agent.BackgroundToolJSON, model, ""); addErr == nil {
+							r.MessageID = msgID
+						} else {
+							log.Printf("chat: recording a background message: %v", addErr)
+						}
+					}
 					continue
 				}
 			}

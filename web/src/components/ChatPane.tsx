@@ -4911,14 +4911,37 @@ export default function ChatPane({
                 model: s.llm.defaultModel ?? s.llm.model,
               });
         // A persisted provider that was deleted falls back to the first one.
+        let resolvedPID: string;
         if (sel.providerId === '' || saved.some((p) => p.id === sel.providerId)) {
-          setProviderId(sel.providerId);
+          resolvedPID = sel.providerId;
         } else {
-          setProviderId(saved[0]?.id ?? '');
+          resolvedPID = saved[0]?.id ?? '';
         }
+        setProviderId(resolvedPID);
         setModel(sel.model);
         setThinking(typeof sel.thinking === 'string' ? sel.thinking : '');
         setDefaultThinking(s.defaultThinking ?? '');
+        // A selection that came from the New project dialog (persisted is
+        // null but initial values are present) is an explicit user pick, not
+        // a settings default — persist it like one. The dialog's choice used
+        // to live only in navigation state, so the first reload after the
+        // opening message lost the model AND the thinking level, and the
+        // picker fell back to the account defaults with thinking reading
+        // Off. Persisting defaults is still deliberately not done here.
+        if (!persisted && (initialProviderId || initialModel || initialThinking)) {
+          try {
+            lsSet(
+              selKey,
+              JSON.stringify({
+                providerId: resolvedPID,
+                model: sel.model,
+                thinking: typeof sel.thinking === 'string' ? sel.thinking : '',
+              }),
+            );
+          } catch {
+            // storage unavailable — the pick still works for this mount
+          }
+        }
         // Deliberately not persisted here. Writing the resolved selection on
         // every open froze whatever the settings default was the first time a
         // project was opened, so a later change to the default never showed up

@@ -645,6 +645,71 @@ func TestHarnessKeepUserTurns(t *testing.T) {
 	}
 }
 
+// Background results that land after the turn ends are persisted but never
+// steered into the durable conversation, so the next submission has to carry
+// them or the model never learns how its command ended. Only rows below the
+// last assistant reply qualify: anything the previous turn answered was already
+// delivered mid-turn by pollBackground.
+func TestHarnessPendingBackground(t *testing.T) {
+	s, p, sessionID := newHarnessTestServer(t)
+	if got := harnessPendingBackground(s.st, p.ID, sessionID); got != "" {
+		t.Fatalf("empty store = %q, want empty", got)
+	}
+	if got := harnessPendingBackground(nil, p.ID, sessionID); got != "" {
+		t.Fatalf("nil store = %q, want empty", got)
+	}
+
+	// A finished turn, a background row delivered mid-turn (answered), then one
+	// that finished after the turn closed, then the next user message.
+	if _, err := s.st.AddUserMessage(p.ID, sessionID, "first question", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.st.AddMessage(p.ID, sessionID, "assistant", "answered", "", "", "", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.st.AddInjectedMessage(p.ID, sessionID, "[Background #1] finished", agent.BackgroundToolJSON, "m", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.st.AddMessage(p.ID, sessionID, "assistant", "took the result in", "", "", "", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	late, err := s.st.AddInjectedMessage(p.ID, sessionID, "[Background #2] finished (exit 1): boom", agent.BackgroundToolJSON, "m", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The current user message and a steer row sit between the late row and
+	// the transcript's tail; neither is a pending background result.
+	if _, err := s.st.AddInjectedMessage(p.ID, sessionID, "steered text", agent.SteerToolJSON, "m", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.st.AddUserMessage(p.ID, sessionID, "next question", "", ""); err != nil {
+		t.Fatal(err)
+	}
+
+	note := harnessPendingBackground(s.st, p.ID, sessionID)
+	if !strings.Contains(note, "[Background #2] finished (exit 1): boom") {
+		t.Fatalf("note %q misses the late background result", note)
+	}
+	if strings.Contains(note, "[Background #1]") {
+		t.Fatalf("note %q includes a result the previous turn already answered", note)
+	}
+	if !strings.Contains(note, "Now, the user's new message:") {
+		t.Fatalf("note %q misses the closing separator", note)
+	}
+	if late == 0 {
+		t.Fatal("expected a message id")
+	}
+
+	// The note rides in front of whichever shape the submission took.
+	if got := harnessPrependText("hello", note); got != note+"\n\nhello" {
+		t.Fatalf("string prepend = %v", got)
+	}
+	parts, ok := harnessPrependText([]harness.InputPart{{Type: "text", Text: "hello"}}, note).([]harness.InputPart)
+	if !ok || len(parts) != 2 || parts[0].Text != note || parts[1].Text != "hello" {
+		t.Fatalf("parts prepend = %+v", parts)
+	}
+}
+
 // A model call that fails commits an entry with stopReason "error" instead of
 // emitting task_failed; the turn must still report the failure rather than
 // ending in a silent done.

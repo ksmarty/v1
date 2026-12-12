@@ -116,6 +116,11 @@ type Executor struct {
 	// ListExtensions reports what is installed and loaded (the list_extensions
 	// tool), so the agent can confirm an install without inspecting the host.
 	ListExtensions func(ctx context.Context) (string, error)
+	// Vercel, when non-nil, gives the turn the vercel_deploy and
+	// vercel_status tools: deploys go through the user's connected account,
+	// scoped to the current project. Nil (no token, or the project's Vercel
+	// selector is "off") means the tools are not advertised at all.
+	Vercel *VercelTools
 	// OnAsk asks the user one or more questions and waits for the answer
 	// (the ask_user tool); nil when the turn cannot prompt.
 	OnAsk func(ctx context.Context, questions []AskQuestion) (AskResponse, error)
@@ -149,6 +154,18 @@ type Executor struct {
 	DialContext func(ctx context.Context, network, addr string) (net.Conn, error)
 }
 
+// VercelTools is the server-side half of the agent's Vercel tools: the server
+// owns the token, the deploy rows and the UI polling state, so the agent
+// package stays free of the Vercel client. Both functions return the
+// model-visible JSON result verbatim.
+type VercelTools struct {
+	// Deploy runs a full deploy of the current project's files and waits for
+	// it to finish; target is "preview" or "production".
+	Deploy func(ctx context.Context, target string) (string, error)
+	// Status reports the active deployment and the recent ones.
+	Status func(ctx context.Context) (string, error)
+}
+
 // planBlockedTools: state-changing tools that are refused in plan mode.
 var planBlockedTools = map[string]bool{
 	"write_file":             true,
@@ -164,6 +181,7 @@ var planBlockedTools = map[string]bool{
 	"set_project_name":       true,
 	"set_session_name":       true,
 	"run_command_background": true,
+	"vercel_deploy":          true,
 	"remember":               true,
 	"forget":                 true,
 	"create_extension":       true,
@@ -388,6 +406,10 @@ func (e *Executor) execute(ctx context.Context, name, argsJSON string) (string, 
 		return e.fetchURL(ctx, argsJSON)
 	case "web_search":
 		return e.webSearch(ctx, argsJSON)
+	case "vercel_deploy":
+		return e.vercelDeploy(ctx, argsJSON)
+	case "vercel_status":
+		return e.vercelStatus(ctx)
 	case "run_command":
 		return e.runCommand(ctx, argsJSON)
 	case "git":
@@ -2850,4 +2872,30 @@ func (e *Executor) runContainer(ctx context.Context, argsJSON string) (string, e
 		}), nil
 	}
 	return toolResult(map[string]any{"runtime": cli, "exitCode": 0, "output": out.String()}), nil
+}
+
+// vercelDeploy (the vercel_deploy tool) ships the current project to the
+// user's Vercel account and waits for the deployment to finish.
+func (e *Executor) vercelDeploy(ctx context.Context, argsJSON string) (string, error) {
+	if e.Vercel == nil {
+		return "", fmt.Errorf("vercel is not available for this project (no token connected, or the project's Vercel selector is set to never)")
+	}
+	var args struct {
+		Target string `json:"target"`
+	}
+	_ = json.Unmarshal([]byte(argsJSON), &args)
+	target := strings.ToLower(strings.TrimSpace(args.Target))
+	if target == "" {
+		target = "preview"
+	}
+	return e.Vercel.Deploy(ctx, target)
+}
+
+// vercelStatus (the vercel_status tool) reports the active deployment and the
+// recent ones for the current project.
+func (e *Executor) vercelStatus(ctx context.Context) (string, error) {
+	if e.Vercel == nil {
+		return "", fmt.Errorf("vercel is not available for this project (no token connected, or the project's Vercel selector is set to never)")
+	}
+	return e.Vercel.Status(ctx)
 }

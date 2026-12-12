@@ -317,7 +317,7 @@ CREATE TABLE pending_asks_v2 (
 	if err := scrubStoredMessages(db); err != nil {
 		return err
 	}
-	return migrateAddColumns(db, "projects", map[string]string{
+	if err := migrateAddColumns(db, "projects", map[string]string{
 		"preview_disabled": "ALTER TABLE projects ADD COLUMN preview_disabled INTEGER NOT NULL DEFAULT 0",
 		// DEFAULT 1 grandfathers projects created before the toggle existed: the
 		// Vercel button kept working for them. New projects are inserted with an
@@ -331,7 +331,19 @@ CREATE TABLE pending_asks_v2 (
 		// the sweeper archives them 24h after their last activity.
 		"ephemeral": "ALTER TABLE projects ADD COLUMN ephemeral INTEGER NOT NULL DEFAULT 0",
 		"archived":  "ALTER TABLE projects ADD COLUMN archived INTEGER NOT NULL DEFAULT 0",
-	})
+		// NULL means "decide from the workspace": the Vercel button appears when
+		// the project has a vercel.json, the same auto contract the GitHub tab
+		// has with the repo URL.
+		"vercel_mode": "ALTER TABLE projects ADD COLUMN vercel_mode TEXT",
+	}); err != nil {
+		return err
+	}
+	// Grandfather explicit opt-ins from the old boolean: a project the user
+	// switched on keeps its button under the new Auto/Always/Never selector.
+	if _, err := db.Exec(`UPDATE projects SET vercel_mode = 'on' WHERE vercel_enabled = 1 AND vercel_mode IS NULL`); err != nil {
+		return err
+	}
+	return nil
 }
 
 // markLegacyAgentRows repairs user rows that a tool wrote before the store
@@ -960,6 +972,10 @@ type Project struct {
 	// it only for a project whose repoUrl is on GitHub, "on" shows it always,
 	// "off" never.
 	GitHubTab string
+	// VercelMode decides whether the chat offers the Vercel button and the
+	// agent its deploy tools: "" (auto) shows the button when the workspace
+	// has a vercel.json, "on" always, "off" never.
+	VercelMode string
 	// VercelProject is the Vercel project this one deploys to, once it has been
 	// linked to a Git repository. Empty means deployments create a project named
 	// after the v1 project instead.
@@ -990,9 +1006,9 @@ type scanner interface {
 
 func scanProject(row scanner) (*Project, error) {
 	var p Project
-	var repoURL, previewCmd, instructions, ownerID, githubTab, vercelProject sql.NullString
+	var repoURL, previewCmd, instructions, ownerID, githubTab, vercelProject, vercelMode sql.NullString
 	var autoPush, previewDisabled, vercelEnabled, ephemeral, archived int
-	if err := row.Scan(&p.ID, &p.Name, &p.Path, &repoURL, &previewCmd, &instructions, &ownerID, &autoPush, &previewDisabled, &vercelEnabled, &githubTab, &vercelProject, &ephemeral, &archived, &p.CreatedAt, &p.UpdatedAt); err != nil {
+	if err := row.Scan(&p.ID, &p.Name, &p.Path, &repoURL, &previewCmd, &instructions, &ownerID, &autoPush, &previewDisabled, &vercelEnabled, &githubTab, &vercelProject, &vercelMode, &ephemeral, &archived, &p.CreatedAt, &p.UpdatedAt); err != nil {
 		return nil, err
 	}
 	p.RepoURL = repoURL.String
@@ -1004,12 +1020,13 @@ func scanProject(row scanner) (*Project, error) {
 	p.VercelEnabled = vercelEnabled != 0
 	p.GitHubTab = githubTab.String
 	p.VercelProject = vercelProject.String
+	p.VercelMode = vercelMode.String
 	p.Ephemeral = ephemeral != 0
 	p.Archived = archived != 0
 	return &p, nil
 }
 
-const projectCols = `id, name, path, repo_url, preview_command, instructions, owner_id, auto_push, preview_disabled, vercel_enabled, github_tab, vercel_project, ephemeral, archived, created_at, updated_at`
+const projectCols = `id, name, path, repo_url, preview_command, instructions, owner_id, auto_push, preview_disabled, vercel_enabled, github_tab, vercel_project, vercel_mode, ephemeral, archived, created_at, updated_at`
 
 // UpdateProjectAutoPush toggles the per-project auto-push flag.
 func (s *Store) UpdateProjectAutoPush(id string, autoPush bool) error {
@@ -1040,6 +1057,13 @@ func (s *Store) SetProjectVercelProject(id, name string) error {
 // decide automatically from the repo URL, "on" or "off" to override it.
 func (s *Store) UpdateProjectGitHubTab(id, mode string) error {
 	_, err := s.db.Exec(`UPDATE projects SET github_tab = NULLIF(?, ''), updated_at = ? WHERE id = ?`, mode, now(), id)
+	return err
+}
+
+// UpdateProjectVercelMode sets the per-project Vercel preference: "" shows
+// the button when the workspace has a vercel.json, "on" always, "off" never.
+func (s *Store) UpdateProjectVercelMode(id, mode string) error {
+	_, err := s.db.Exec(`UPDATE projects SET vercel_mode = NULLIF(?, ''), updated_at = ? WHERE id = ?`, mode, now(), id)
 	return err
 }
 
@@ -1104,6 +1128,38 @@ func (s *Store) ArchiveExpiredEphemeralProjects(ownerID string, days int) (int64
 		return 0, err
 	}
 	return res.RowsAffected()
+}
+
+// UpdateProjectEphemeral flips a project's ephemeral flag. Clearing it keeps
+// the project (and its files) past the ephemeral auto-archive window.
+func (s *Store) UpdateProjectEphemeral(id string, ephemeral bool) error {
+	v := 0
+	if ephemeral {
+		v = 1
+	}
+	_, err := s.db.Exec(`UPDATE projects SET ephemeral = ?, updated_at = ? WHERE id = ?`, v, now(), id)
+	return err
+}
+
+// SetProjectArchived hides or restores a whole project (every session at once).
+// Archiving is reversible, so nothing is deleted.
+func (s *Store) SetProjectArchived(id string, archived bool) error {
+	v := 0
+	if archived {
+		v = 1
+	}
+	_, err := s.db.Exec(`UPDATE projects SET archived = ?, updated_at = ? WHERE id = ?`, v, now(), id)
+	return err
+}
+
+// ListArchivedProjects returns every archived project, newest first.
+func (s *Store) ListArchivedProjects() ([]*Project, error) {
+	return s.listProjects(`SELECT `+projectCols+` FROM projects WHERE archived = 1 ORDER BY updated_at DESC`, nil)
+}
+
+// ListArchivedProjectsByOwner returns a user's archived projects, newest first.
+func (s *Store) ListArchivedProjectsByOwner(ownerID string) ([]*Project, error) {
+	return s.listProjects(`SELECT `+projectCols+` FROM projects WHERE owner_id = ? AND archived = 1 ORDER BY updated_at DESC`, ownerID)
 }
 
 func (s *Store) listProjects(query string, arg any) ([]*Project, error) {

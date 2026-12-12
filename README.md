@@ -386,7 +386,7 @@ Paste a PAT into Settings → GitHub (or set `V1_GITHUB_TOKEN`). Required scopes
 
 ## Vercel integration
 
-Deploy any v1 project to Vercel from the project page — the ⚡ button next to GitHub in the header. Two ways to connect (either enables **deploy preview** and **deploy to production** for any project):
+Deploy any v1 project to Vercel from the project page — the ⚡ button next to GitHub in the header. Each project has a **deploy selector** in project settings (Auto / Always / Never, default **Auto**): *Auto* shows the ⚡ button once the workspace has a `vercel.json`, *Always* shows it for every project, and *Never* opts the project out entirely — header button and agent tools both. Two ways to connect an account:
 
 ### OAuth (recommended)
 
@@ -400,6 +400,8 @@ Deploy any v1 project to Vercel from the project page — the ⚡ button next to
 Paste a token from <https://vercel.com/account/tokens> into Settings → Vercel (or set `V1_VERCEL_TOKEN`). A manual token needs the **`deployment`** and **`user`** scopes.
 
 Deploys are made from the project's current files on disk (`.git`, `node_modules`, `.vercel`, `.next`, `.cache` are excluded) — the framework is auto-detected by Vercel, exactly like v0. Direct uploads are capped at ~35 MB of files; larger projects should be pushed to GitHub and deployed from there.
+
+The agent has the same power: with an account connected and the selector not set to Never, every turn offers the `vercel_deploy` and `vercel_status` tools, scoped to the current project. `vercel_deploy` waits for the deployment and reports the URL (default target `preview`; `production` only when asked), and it creates a Vercel project named after this one when none is linked yet — so "deploy this" works even before a `vercel.json` exists.
 
 ## Local development
 

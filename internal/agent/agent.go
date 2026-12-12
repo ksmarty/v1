@@ -123,6 +123,42 @@ var webSearchTool = llm.Tool{
 	},
 }
 
+// vercelDeployTool ships the current project to the user's Vercel account. It
+// is only offered when an account is connected and the project has not opted
+// out, and it is scoped to this project: deploys target the linked Vercel
+// project, or one named after this v1 project when none is linked yet — a
+// workspace without a vercel.json is "create a new Vercel project", not a
+// refusal.
+var vercelDeployTool = llm.Tool{
+	Type: "function",
+	Function: llm.ToolFunction{
+		Name:        "vercel_deploy",
+		Description: `Deploy this project to Vercel and wait for the deployment to finish, then report the URL. Deploys to the project's linked Vercel project, or creates one named after this project when none exists yet. Default target is "preview"; pass "production" only when the user asks to ship.`,
+		Parameters: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"target": map[string]any{
+					"type":        "string",
+					"description": `"preview" (default) or "production".`,
+				},
+			},
+		},
+	},
+}
+
+// vercelStatusTool reports what is live on Vercel for this project right now.
+var vercelStatusTool = llm.Tool{
+	Type: "function",
+	Function: llm.ToolFunction{
+		Name:        "vercel_status",
+		Description: "Report this project's active Vercel deployment and its most recent deployments (URLs, states, times), so you can verify a deploy or answer where something is live.",
+		Parameters: map[string]any{
+			"type":       "object",
+			"properties": map[string]any{},
+		},
+	},
+}
+
 // ToolSet assembles the tools offered to the model for this turn: the builtin
 // set plus the per-turn additions (screenshot for vision models, dynamic MCP
 // tools), minus the ones the user disabled, restricted to the plan-safe subset
@@ -137,6 +173,9 @@ func (p ChatParams) ToolSet() []llm.Tool {
 	}
 	if p.Vision {
 		all = append(all, screenshotAppTool)
+	}
+	if p.Exec != nil && p.Exec.Vercel != nil {
+		all = append(all, vercelDeployTool, vercelStatusTool)
 	}
 	if len(p.ExtraTools) > 0 {
 		all = append(all, p.ExtraTools...)
@@ -261,6 +300,16 @@ const planModeNote = `Plan mode is active — the user asked you to plan, not to
 // the project as a brand-new start, not an existing codebase to fit into.
 const freshProjectNote = `This is a brand-new project: this is the very first conversation and nothing has been built yet — the workspace holds nothing but a scaffold README at most. The rule about preferring the existing project structure does not apply here. Start from scratch: pick a sensible stack, scaffold the project, and build toward what the user asked for. If they already described what they want, begin building right away instead of asking clarifying questions first.`
 
+// newProjectNamingNote is injected on a project's very first turn so the
+// project gets a real name instead of the opening prompt line — and so the
+// naming lands as tool cards the user can watch, rather than the chat
+// looking silent for the first seconds of the build.
+// vercelToolsNote tells the model when to reach for its Vercel tools, the
+// same contract the vision note sets for screenshots.
+const vercelToolsNote = `Vercel tools: vercel_deploy deploys this project and waits for the result (default target "preview"; use "production" only when the user asks to ship or publish). It deploys to the linked Vercel project, or creates one named after this project when none is linked — write a vercel.json first only if the project needs custom build settings. vercel_status reports the active deployment and recent ones. Offer to deploy when the user mentions Vercel, shipping or publishing, and ask before a production deploy.`
+
+const newProjectNamingNote = `Before you start the actual work, name what you are building: call set_project_name with a short, descriptive project name (2-6 words, Title Case, e.g. "Recipe Planning App") based on what the user asked for — the project's current name is just their opening prompt, not a title. Also call set_session_name to name this chat thread. Do both first, before any other work, so the user immediately sees the project taking shape.`
+
 // The approval modes differ in more than whether tool calls are gated, and that
 // part is enforced by the permission resolver rather than described to the
 // model. What the model has to know is whether asking *questions* is still
@@ -270,6 +319,30 @@ const (
 	approvalAutoNote = `Approval mode is "don't ask for approvals": tool calls run without asking you first. That covers tool approvals only — ask_user still works and you should use it when a decision is genuinely the user's to make (which of two approaches they want, a name, a scope, a preference you cannot infer). Do not use it to confirm a step you were already asked to take.`
 	approvalYoloNote = `Approval mode is yolo: the user has asked you not to check in. Do not ask questions — decide for yourself, state the decision and the reason in one line, and carry on. ask_user is not available to you in this mode. Nothing else is loosened: irreversible or destructive actions still get a full-sentence warning before you take them.`
 )
+
+// firstTurnOfProject reports whether this turn is a project's very first: it
+// runs in the project's default (first) session and no assistant reply exists
+// yet. That is the window where the agent should give the project its real
+// name, before the work buries the opening prompt as the project title.
+func firstTurnOfProject(p *ChatParams) bool {
+	if p.Store == nil || p.SessionID == "" || p.Project == nil {
+		return false
+	}
+	def, err := p.Store.EnsureDefaultSession(p.Project.ID)
+	if err != nil || def.ID != p.SessionID {
+		return false
+	}
+	msgs, err := p.Store.ListMessages(p.Project.ID, p.SessionID)
+	if err != nil {
+		return false
+	}
+	for _, m := range msgs {
+		if m.Role == "assistant" {
+			return false
+		}
+	}
+	return true
+}
 
 // freshProject reports whether the workspace is still a blank slate: empty,
 // or holding nothing but the scaffold README.md.
@@ -312,6 +385,12 @@ func BuildSystemPrompt(p *ChatParams) string {
 	}
 	if freshProject(p.Project.Path) {
 		system += "\n\n" + freshProjectNote
+	}
+	if firstTurnOfProject(p) {
+		system += "\n\n" + newProjectNamingNote
+	}
+	if p.Exec != nil && p.Exec.Vercel != nil {
+		system += "\n\n" + vercelToolsNote
 	}
 	if p.PlanMode {
 		system += "\n\n" + planModeNote

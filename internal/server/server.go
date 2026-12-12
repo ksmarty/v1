@@ -203,11 +203,14 @@ func (s *Server) routes(m *http.ServeMux) {
 
 	m.HandleFunc("GET /api/projects", s.handleListProjects)
 	m.HandleFunc("GET /api/projects/active", s.handleActiveRuns)
+	m.HandleFunc("GET /api/projects/archived", s.handleListArchivedProjects)
 	m.HandleFunc("POST /api/projects", s.handleCreateProject)
 	m.HandleFunc("POST /api/projects/import", s.handleImportProject)
 	m.HandleFunc("GET /api/projects/{id}", s.handleGetProject)
 	m.HandleFunc("PATCH /api/projects/{id}", s.handleUpdateProject)
 	m.HandleFunc("DELETE /api/projects/{id}", s.handleDeleteProject)
+	m.HandleFunc("POST /api/projects/{id}/archive", s.handleArchiveProject)
+	m.HandleFunc("POST /api/projects/{id}/unarchive", s.handleUnarchiveProject)
 
 	m.HandleFunc("GET /api/projects/{id}/files", s.handleListFiles)
 	m.HandleFunc("GET /api/projects/{id}/file", s.handleReadFile)

@@ -41,10 +41,12 @@ function sessionRecency(s: ChatSession): number {
 function CardMenu({
   onNewSession,
   onArchived,
+  onArchiveProject,
   onDelete,
 }: {
   onNewSession: () => void;
   onArchived: () => void;
+  onArchiveProject: () => void;
   onDelete: () => void;
 }) {
   const [open, setOpen] = useState(false);
@@ -61,7 +63,7 @@ function CardMenu({
     // in-flow menu would be cut off. Anchor a fixed menu to the button and
     // render it in a portal so no ancestor's overflow can clip it. Flip it
     // above the button when it would run off the bottom of the viewport.
-    const MENU_H = 124;
+    const MENU_H = 165;
     const r = anchorRef.current?.getBoundingClientRect();
     if (r) {
       const openUp = r.bottom + 4 + MENU_H > window.innerHeight;
@@ -137,6 +139,17 @@ function CardMenu({
               Archived sessions
             </button>
             <button
+              className="flex w-full items-center gap-2 px-3 py-2 text-left text-sm text-text hover:bg-border"
+              onClick={(e) => {
+                e.preventDefault();
+                setOpen(false);
+                onArchiveProject();
+              }}
+            >
+              <IconArchive className="h-4 w-4" />
+              Archive project
+            </button>
+            <button
               className="flex w-full items-center gap-2 px-3 py-2 text-left text-sm text-red-400 hover:bg-border"
               onClick={(e) => {
                 e.preventDefault();
@@ -159,11 +172,15 @@ function SessionRow({
   session: s,
   activeSessionIds,
   onArchive,
+  onMakePermanent,
 }: {
   projectId: string;
   session: ChatSession;
   activeSessionIds: Set<string>;
   onArchive: (s: ChatSession) => void;
+  // Only passed for scratch-chat rows: converts the row's project into a
+  // permanent one so the idle auto-archive stops sweeping it.
+  onMakePermanent?: () => void;
 }) {
   return (
     // The archive button is a sibling of the link, not a child: a button
@@ -198,6 +215,17 @@ function SessionRow({
       </Link>
       {/* Small and quiet until hovered: every row carries one, so on a long
           dashboard a loud button would compete with the chat names. */}
+      {onMakePermanent && (
+        <button
+          type="button"
+          onClick={onMakePermanent}
+          title={`Keep ${s.name} permanently`}
+          aria-label={`Keep ${s.name} permanently`}
+          className="ml-1 inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-faint transition-colors hover:bg-border hover:text-text focus-visible:bg-border focus-visible:text-text md:h-6 md:w-6"
+        >
+          <IconFlask className="h-3.5 w-3.5" />
+        </button>
+      )}
       <button
         type="button"
         onClick={() => onArchive(s)}
@@ -217,6 +245,7 @@ function ProjectCard({
   activeSessionIds,
   onNewSession,
   onArchived,
+  onArchiveProject,
   onDelete,
   onArchiveSession,
 }: {
@@ -225,6 +254,7 @@ function ProjectCard({
   activeSessionIds: Set<string>;
   onNewSession: () => void;
   onArchived: () => void;
+  onArchiveProject: () => void;
   onDelete: () => void;
   onArchiveSession: (s: ChatSession) => void;
 }) {
@@ -246,7 +276,12 @@ function ProjectCard({
             meant, and the rows beneath are the sessions. */}
         <span className="min-w-0 flex-1 truncate font-medium text-text">{p.name}</span>
         {p.updatedAt && <span className="shrink-0 text-xs text-faint">{timeAgo(p.updatedAt)}</span>}
-        <CardMenu onNewSession={onNewSession} onArchived={onArchived} onDelete={onDelete} />
+        <CardMenu
+          onNewSession={onNewSession}
+          onArchived={onArchived}
+          onArchiveProject={onArchiveProject}
+          onDelete={onDelete}
+        />
       </div>
       <ul className="overflow-hidden rounded-b-xl">
         {sessions.length === 0 && (
@@ -703,6 +738,21 @@ export default function Projects() {
   );
   const [archiveBusy, setArchiveBusy] = useState(false);
   const [archiveError, setArchiveError] = useState<string | null>(null);
+  // The whole project whose three-dot menu pressed "Archive project".
+  // Archiving hides every session at once, so the dialog names the project
+  // and says where to find it again.
+  const [archivingProject, setArchivingProject] = useState<Project | null>(null);
+  const [projArchiveBusy, setProjArchiveBusy] = useState(false);
+  const [projArchiveError, setProjArchiveError] = useState<string | null>(null);
+  // The dashboard's archived-projects view: opened from the header, it lists
+  // whole projects (not just one project's archived sessions).
+  const [archivedList, setArchivedList] = useState<
+    { id: string; name: string; ephemeral: boolean; updatedAt: number }[] | null
+  >(null);
+  const [archivedOpen, setArchivedOpen] = useState(false);
+  // A project ID while its ephemeral→permanent conversion is in flight, so
+  // the row's flask button can show progress instead of double-firing.
+  const [converting, setConverting] = useState<string | null>(null);
 
   const loadActive = useCallback(() => {
     api
@@ -799,6 +849,65 @@ export default function Projects() {
     }
   };
 
+  // Same contract for a whole project: every session hides at once, nothing
+  // is deleted, and the header's Archived button lists it again.
+  const confirmArchiveProject = async () => {
+    if (!archivingProject) return;
+    setProjArchiveBusy(true);
+    setProjArchiveError(null);
+    try {
+      await api.archiveProject(archivingProject.id);
+      const pid = archivingProject.id;
+      setArchivingProject(null);
+      setProjects((prev) => (prev ? prev.filter((p) => p.id !== pid) : prev));
+      setSessionsByProject((prev) => {
+        const next = { ...prev };
+        delete next[pid];
+        return next;
+      });
+    } catch (e) {
+      setProjArchiveError(errMsg(e));
+    } finally {
+      setProjArchiveBusy(false);
+    }
+  };
+
+  // Opens the archived-projects view, fetching the list fresh each time so a
+  // project archived from another device shows up here too.
+  const openArchived = () => {
+    setArchivedList(null);
+    setArchivedOpen(true);
+    api
+      .archivedProjects()
+      .then((r) => setArchivedList(r))
+      .catch(() => setArchivedList([]));
+  };
+
+  const restoreProject = async (id: string) => {
+    // The server also clears the ephemeral flag on restore (a scratch project
+    // was archived for going idle; restoring it as-is would be re-swept), so
+    // a full reload brings it back as a regular project.
+    await api.unarchiveProject(id);
+    setArchivedList((prev) => (prev ? prev.filter((p) => p.id !== id) : prev));
+    load();
+  };
+
+  // Converts a scratch chat into a permanent project. The full reload moves
+  // it out of the flat scratch list and into the grouped project cards.
+  const makePermanent = async (projectId: string) => {
+    if (converting) return;
+    setConverting(projectId);
+    setError(null);
+    try {
+      await api.updateProject(projectId, { ephemeral: false });
+      await load();
+    } catch (e) {
+      setError(errMsg(e));
+    } finally {
+      setConverting(null);
+    }
+  };
+
   // A session is what you actually open, so the project's menu can start one
   // without a detour through the project page.
   const newSession = async (projectId: string) => {
@@ -848,6 +957,10 @@ export default function Projects() {
         <Button variant="outline" onClick={() => setImportOpen(true)}>
           <IconGitHub className="h-4 w-4" />
           <span className="hidden sm:inline">Import</span>
+        </Button>
+        <Button variant="outline" onClick={openArchived}>
+          <IconArchive className="h-4 w-4" />
+          <span className="hidden sm:inline">Archived</span>
         </Button>
         <Button
           variant="outline"
@@ -922,6 +1035,9 @@ export default function Projects() {
                       projectId={projectId}
                       session={session}
                       activeSessionIds={activeSessionIds}
+                      onMakePermanent={
+                        converting === projectId ? undefined : () => void makePermanent(projectId)
+                      }
                       onArchive={(s) => {
                         setArchiveError(null);
                         setArchiving({ projectId, session: s });
@@ -946,6 +1062,10 @@ export default function Projects() {
                     activeSessionIds={activeSessionIds}
                     onNewSession={() => void newSession(p.id)}
                     onArchived={() => setArchivedFor(p)}
+                    onArchiveProject={() => {
+                      setProjArchiveError(null);
+                      setArchivingProject(p);
+                    }}
                     onDelete={() => {
                       setDeleteError(null);
                       setDeleting(p);
@@ -1046,6 +1166,73 @@ export default function Projects() {
             {archiveBusy ? <Spinner className="h-4 w-4" /> : 'Archive'}
           </Button>
         </div>
+      </Dialog>
+
+      <Dialog
+        open={archivingProject !== null}
+        onClose={() => {
+          if (!projArchiveBusy) setArchivingProject(null);
+        }}
+        title="Archive project"
+      >
+        <p className="text-sm text-dim">
+          Archive <span className="font-medium text-text">{archivingProject?.name}</span>? Every
+          session in the project leaves the dashboard at once and moves to the Archived list in
+          the header, where you can restore it at any time. Nothing is deleted.
+        </p>
+        {projArchiveError && <ErrorBox message={projArchiveError} className="mt-3" />}
+        <div className="mt-4 flex justify-end gap-2">
+          <Button variant="ghost" onClick={() => setArchivingProject(null)} disabled={projArchiveBusy}>
+            Cancel
+          </Button>
+          <Button onClick={() => void confirmArchiveProject()} disabled={projArchiveBusy}>
+            {projArchiveBusy ? <Spinner className="h-4 w-4" /> : 'Archive'}
+          </Button>
+        </div>
+      </Dialog>
+
+      <Dialog
+        open={archivedOpen}
+        onClose={() => setArchivedOpen(false)}
+        title="Archived projects"
+      >
+        {archivedList === null && (
+          <div className="flex justify-center py-6">
+            <Spinner className="h-5 w-5" />
+          </div>
+        )}
+        {archivedList !== null && archivedList.length === 0 && (
+          <p className="py-4 text-center text-sm text-subtle">No archived projects.</p>
+        )}
+        {archivedList !== null && archivedList.length > 0 && (
+          <div className="max-h-72 overflow-y-auto overscroll-contain rounded-lg border border-border">
+            {archivedList.map((p) => (
+              <div
+                key={p.id}
+                className="flex items-center gap-2 border-b border-border/60 px-3 py-2.5 last:border-0"
+              >
+                <IconArchive className="h-4 w-4 shrink-0 text-faint" />
+                <span className="min-w-0 flex-1 truncate text-sm text-text">{p.name}</span>
+                <span className="shrink-0 text-xs text-faint">
+                  {timeAgo(new Date(p.updatedAt * 1000).toISOString())}
+                </span>
+                <Button
+                  variant="outline"
+                  onClick={() => void restoreProject(p.id)}
+                  className="shrink-0 px-2 py-1 text-xs"
+                >
+                  Restore
+                </Button>
+              </div>
+            ))}
+          </div>
+        )}
+        {archivedList !== null && archivedList.some((p) => p.ephemeral) && (
+          <p className="mt-3 text-xs text-faint">
+            Restoring a scratch project also makes it permanent, so the idle auto-archive
+            doesn&apos;t sweep it again.
+          </p>
+        )}
       </Dialog>
     </div>
   );

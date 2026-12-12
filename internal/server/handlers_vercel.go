@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"log"
 	"net/http"
@@ -15,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"v1/internal/agent"
 	"v1/internal/auth"
 	"v1/internal/store"
 	"v1/internal/vercel"
@@ -318,6 +320,13 @@ func slugify(name string) string {
 	return s
 }
 
+// vercelModeOff reports whether the user opted this project out of Vercel
+// entirely (the Never selector). Auto and Always both allow the API — Auto
+// only hides the header button until the workspace has a vercel.json.
+func vercelModeOff(p *store.Project) bool {
+	return p.VercelMode == "off"
+}
+
 // handleVercelDeploy starts a deploy of the project's files in the background
 // and returns immediately; status is polled via handleVercelDeployments.
 func (s *Server) handleVercelDeploy(w http.ResponseWriter, r *http.Request) {
@@ -325,7 +334,7 @@ func (s *Server) handleVercelDeploy(w http.ResponseWriter, r *http.Request) {
 	if p == nil {
 		return
 	}
-	if !p.VercelEnabled {
+	if vercelModeOff(p) {
 		writeError(w, http.StatusForbidden, "Vercel is disabled for this project")
 		return
 	}
@@ -344,7 +353,7 @@ func (s *Server) handleVercelDeploy(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, `target must be "production" or omitted`)
 		return
 	}
-	files, err := collectProjectFiles(p.Path)
+	state, run, err := s.beginVercelDeploy(p, userID, body.Target)
 	if err != nil {
 		if errors.Is(err, errDeployTooLarge) {
 			writeError(w, http.StatusBadRequest, "project is too large for a direct Vercel deploy (35 MB cap — exclude build artifacts and retry)")
@@ -353,10 +362,30 @@ func (s *Server) handleVercelDeploy(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "reading project files: "+err.Error())
 		return
 	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 12*time.Minute)
+		defer cancel()
+		dep, derr := run(ctx)
+		s.settleVercelDeploy(state, dep, derr)
+	}()
+
+	writeJSON(w, http.StatusAccepted, map[string]any{"started": true})
+}
+
+// beginVercelDeploy snapshots the project files, persists a deploy row and
+// registers the in-memory state the UI polls, then returns the function that
+// performs the deploy. The HTTP handler runs it detached; the agent's
+// vercel_deploy tool runs it in-line so the model waits for the final state
+// instead of polling.
+func (s *Server) beginVercelDeploy(p *store.Project, userID, target string) (*deployState, func(context.Context) (*vercel.Deployment, error), error) {
+	files, err := collectProjectFiles(p.Path)
+	if err != nil {
+		return nil, nil, err
+	}
 	// Persist the active deploy before the async work: the row survives
 	// restarts, so an in-flight deploy is never silently lost from the UI.
 	deployID := store.NewID()
-	if err := s.st.CreateVercelDeploy(deployID, p.ID, userID, body.Target); err != nil {
+	if err := s.st.CreateVercelDeploy(deployID, p.ID, userID, target); err != nil {
 		log.Printf("vercel: persisting deploy: %v", err)
 	}
 	state := &deployState{id: deployID, startedAt: time.Now()}
@@ -368,31 +397,108 @@ func (s *Server) handleVercelDeploy(w http.ResponseWriter, r *http.Request) {
 	s.vercelMu.Unlock()
 
 	framework := detectFramework(p.Path)
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 12*time.Minute)
-		defer cancel()
-		dep, derr := s.vercelClient(userID).Deploy(ctx, vercelProjectName(p), files, body.Target, framework)
-		state.mu.Lock()
-		state.done = true
-		if derr != nil {
-			state.err = derr.Error()
-		} else {
-			state.deployment = dep
-		}
-		state.mu.Unlock()
-		// Settle the persisted row to its terminal state.
-		finalState, errText, depID, url := store.VercelDeployError, "deploy failed", "", ""
-		if derr == nil && dep != nil {
-			finalState, errText, depID, url = store.VercelDeployReady, "", dep.ID, dep.URL
-		} else if derr != nil {
-			errText = derr.Error()
-		}
-		if uerr := s.st.UpdateVercelDeploy(deployID, finalState, errText, depID, url); uerr != nil {
-			log.Printf("vercel: updating deploy row: %v", uerr)
-		}
-	}()
+	client := s.vercelClient(userID)
+	return state, func(ctx context.Context) (*vercel.Deployment, error) {
+		return client.Deploy(ctx, vercelProjectName(p), files, target, framework)
+	}, nil
+}
 
-	writeJSON(w, http.StatusAccepted, map[string]any{"started": true})
+// settleVercelDeploy records a finished deploy in both the in-memory state
+// (what the UI polls) and the persisted row.
+func (s *Server) settleVercelDeploy(state *deployState, dep *vercel.Deployment, derr error) {
+	state.mu.Lock()
+	state.done = true
+	if derr != nil {
+		state.err = derr.Error()
+	} else {
+		state.deployment = dep
+	}
+	state.mu.Unlock()
+	finalState, errText, depID, url := store.VercelDeployError, "deploy failed", "", ""
+	if derr == nil && dep != nil {
+		finalState, errText, depID, url = store.VercelDeployReady, "", dep.ID, dep.URL
+	} else if derr != nil {
+		errText = derr.Error()
+	}
+	if uerr := s.st.UpdateVercelDeploy(state.id, finalState, errText, depID, url); uerr != nil {
+		log.Printf("vercel: updating deploy row: %v", uerr)
+	}
+}
+
+// agentVercelDeploy runs a deploy synchronously (the tool call blocks until the
+// deployment finishes) and answers with the state the model can act on.
+func (s *Server) agentVercelDeploy(ctx context.Context, p *store.Project, userID, target string) (string, error) {
+	if target != "preview" && target != "production" {
+		return "", fmt.Errorf(`target must be "preview" or "production"`)
+	}
+	state, run, err := s.beginVercelDeploy(p, userID, target)
+	if err != nil {
+		if errors.Is(err, errDeployTooLarge) {
+			return "", errDeployTooLarge
+		}
+		return "", fmt.Errorf("reading project files: %w", err)
+	}
+	dep, derr := run(ctx)
+	s.settleVercelDeploy(state, dep, derr)
+	if derr != nil {
+		return "", derr
+	}
+	// A first deploy of an unlinked project is the create case: the deployment
+	// made a Vercel project named after this one; record the link so the header
+	// menu and later deploys target it by name even after a v1-side rename.
+	if p.VercelProject == "" {
+		if err := s.st.SetProjectVercelProject(p.ID, vercelProjectName(p)); err != nil {
+			log.Printf("vercel: recording project link: %v", err)
+		}
+	}
+	out, merr := json.Marshal(map[string]any{
+		"ok":         true,
+		"state":      dep.State,
+		"url":        dep.URL,
+		"id":         dep.ID,
+		"target":     target,
+		"project":    vercelProjectName(p),
+		"production": dep.Production,
+	})
+	if merr != nil {
+		return "", merr
+	}
+	return string(out), nil
+}
+
+// agentVercelStatus reports the active deployment and the recent ones, in the
+// same shape the header menu polls but as one model-readable JSON blob.
+func (s *Server) agentVercelStatus(ctx context.Context, p *store.Project, userID string) (string, error) {
+	active := s.vercelActiveState(p, userID)
+	body := map[string]any{"active": active, "project": vercelProjectName(p)}
+	deps, derr := s.vercelClient(userID).ListDeployments(ctx, vercelProjectName(p), 5)
+	if derr != nil {
+		body["error"] = derr.Error()
+	} else {
+		body["recent"] = deps
+	}
+	out, merr := json.Marshal(body)
+	if merr != nil {
+		return "", merr
+	}
+	return string(out), nil
+}
+
+// agentVercelTools wires the agent's vercel_deploy and vercel_status tools to
+// this project and user. Nil when there is no token or the project opted out
+// (Vercel → Never), which is what keeps the tools out of the toolset.
+func (s *Server) agentVercelTools(p *store.Project, userID string) *agent.VercelTools {
+	if vercelModeOff(p) || s.vercelToken(userID) == "" {
+		return nil
+	}
+	return &agent.VercelTools{
+		Deploy: func(ctx context.Context, target string) (string, error) {
+			return s.agentVercelDeploy(ctx, p, userID, target)
+		},
+		Status: func(ctx context.Context) (string, error) {
+			return s.agentVercelStatus(ctx, p, userID)
+		},
+	}
 }
 
 // repoSlugRe pulls "owner/name" out of a GitHub remote URL, in either the https
@@ -426,7 +532,7 @@ func (s *Server) handleVercelImport(w http.ResponseWriter, r *http.Request) {
 	if p == nil {
 		return
 	}
-	if !p.VercelEnabled {
+	if vercelModeOff(p) {
 		writeError(w, http.StatusForbidden, "Vercel is disabled for this project")
 		return
 	}
@@ -469,18 +575,10 @@ func (s *Server) handleVercelImport(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"project": proj.Name, "repo": slug})
 }
 
-// handleVercelDeployments reports the active deploy (in-memory) plus the
-// recent deployments from the Vercel API.
-func (s *Server) handleVercelDeployments(w http.ResponseWriter, r *http.Request) {
-	p := s.projectOr404(w, r)
-	if p == nil {
-		return
-	}
-	if !p.VercelEnabled {
-		writeError(w, http.StatusForbidden, "Vercel is disabled for this project")
-		return
-	}
-	userID := s.currentUser(r).ID
+// vercelActiveState resolves what the UI (and the agent's vercel_status
+// tool) should show as the active deployment: the in-flight one, or the last
+// persisted row when nothing is in memory.
+func (s *Server) vercelActiveState(p *store.Project, userID string) any {
 	s.vercelMu.Lock()
 	st := s.vercelDeploys[p.ID+":"+userID]
 	s.vercelMu.Unlock()
@@ -518,6 +616,22 @@ func (s *Server) handleVercelDeployments(w http.ResponseWriter, r *http.Request)
 			}
 		}
 	}
+	return active
+}
+
+// handleVercelDeployments reports the active deploy (in-memory) plus the
+// recent deployments from the Vercel API.
+func (s *Server) handleVercelDeployments(w http.ResponseWriter, r *http.Request) {
+	p := s.projectOr404(w, r)
+	if p == nil {
+		return
+	}
+	if vercelModeOff(p) {
+		writeError(w, http.StatusForbidden, "Vercel is disabled for this project")
+		return
+	}
+	userID := s.currentUser(r).ID
+	active := s.vercelActiveState(p, userID)
 
 	recent := []vercel.Deployment{}
 	if s.vercelToken(userID) != "" {

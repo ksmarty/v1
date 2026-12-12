@@ -4,7 +4,7 @@ import type { Project } from '../types';
 import { errMsg } from '../utils';
 import { Field, Input, SaveRow, Section, Textarea } from './ui';
 
-type TogglePatch = Partial<Pick<Project, 'autoPush' | 'previewDisabled' | 'vercelEnabled' | 'githubTab'>>;
+type TogglePatch = Partial<Pick<Project, 'autoPush' | 'previewDisabled' | 'vercelMode' | 'githubTab'>>;
 
 // Per-project settings: name, preview command, and custom instructions that
 // are appended to the agent's system prompt for this project only.
@@ -20,7 +20,7 @@ export default function ProjectPane({
   const [instructions, setInstructions] = useState('');
   const [autoPush, setAutoPush] = useState(false);
   const [previewDisabled, setPreviewDisabled] = useState(false);
-  const [vercelEnabled, setVercelEnabled] = useState(false);
+  const [vercelMode, setVercelMode] = useState<'auto' | 'on' | 'off'>('auto');
   const [githubTab, setGithubTab] = useState<'auto' | 'on' | 'off'>('auto');
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
@@ -33,9 +33,9 @@ export default function ProjectPane({
     setInstructions(project?.instructions ?? '');
     setAutoPush(project?.autoPush ?? false);
     setPreviewDisabled(project?.previewDisabled ?? false);
-    setVercelEnabled(project?.vercelEnabled ?? false);
+    setVercelMode(project?.vercelMode ?? 'auto');
     setGithubTab(project?.githubTab ?? 'auto');
-  }, [project?.id, project?.name, project?.previewCommand, project?.instructions, project?.autoPush, project?.previewDisabled, project?.vercelEnabled, project?.githubTab]);
+  }, [project?.id, project?.name, project?.previewCommand, project?.instructions, project?.autoPush, project?.previewDisabled, project?.vercelMode, project?.githubTab]);
 
   // The Save button only covers the text fields above it.
   const saveText = async (e: FormEvent) => {
@@ -176,22 +176,23 @@ export default function ProjectPane({
               </p>
             </Field>
             <Field label="Vercel">
-              <div className="grid w-full max-w-[200px] grid-cols-2 gap-1 rounded-lg border border-border bg-surface p-1">
-                {([true, false] as const).map((v) => (
+              <div className="grid w-full max-w-[300px] grid-cols-3 gap-1 rounded-lg border border-border bg-surface p-1">
+                {(['auto', 'on', 'off'] as const).map((v) => (
                   <button
-                    key={String(v)}
+                    key={v}
                     type="button"
                     disabled={toggleBusy}
-                    onClick={() => void saveToggle({ vercelEnabled: v })}
-                    className={toggleClass(vercelEnabled === v)}
+                    onClick={() => void saveToggle({ vercelMode: v })}
+                    className={toggleClass(vercelMode === v)}
                   >
-                    {v ? 'Enabled' : 'Disabled'}
+                    {v === 'auto' ? 'Auto' : v === 'on' ? 'Always' : 'Never'}
                   </button>
                 ))}
               </div>
               <p className="mt-1.5 text-xs text-subtle">
-                Shows the Vercel button in the chat header for deploying this
-                project. Off by default.
+                Auto (default) shows the Vercel button once the project has a
+                vercel.json; Always shows it for every deploy; Never opts the
+                project out — header button and agent tools both.
               </p>
             </Field>
           </div>

@@ -120,7 +120,7 @@ function thinkingLevelOf(value) {
 	return typeof value === "string" && THINKING_LEVELS.has(value) ? value : undefined;
 }
 
-class Sidecar {
+export class Sidecar {
 	constructor({ socket, database, signal }) {
 		this.socket = socket;
 		this.database = database;
@@ -138,6 +138,11 @@ class Sidecar {
 		this.conversations = new Map();
 		/** Last agent change applied per conversation, reused when forking a rewind. */
 		this.changes = new Map();
+		// The binding box each conversation's extension-tool wrappers close over,
+		// by conversation id, so a fork can repoint the wrappers that follow it.
+		// One global box would leave a rewound conversation's tools (delegate
+		// above all) resolving an id whose entry a fork just deleted.
+		this.toolBindings = new Map();
 		/**
 		 * String(childConversationId) → String(parentConversationId) for a running
 		 * delegate. A child runs in its own conversation but must reach the parent
@@ -308,6 +313,7 @@ class Sidecar {
 		}
 		// Now the tools bound above can resolve the conversation they belong to.
 		binding.conversationId = String(conversation.id);
+		this.toolBindings.set(String(conversation.id), binding);
 
 		if (v1SessionId) this.sessions.set(v1SessionId, { conversation, providerId, modelId, change });
 		this.conversations.set(String(conversation.id), conversation);
@@ -803,6 +809,18 @@ class Sidecar {
 				this.sessions.set(v1SessionId, { ...session, conversation: forked });
 			}
 		}
+		// The fork inherited tool wrappers that are still bound to the orphaned
+		// parent's id. Repoint their binding box (and the active-conversation
+		// fallback) at the fork, or every extension tool this turn — delegate
+		// above all — resolves an id whose changes entry was deleted above and
+		// fails with "no conversation to inherit a model from".
+		const binding = this.toolBindings.get(String(conversation.id));
+		if (binding) {
+			binding.conversationId = String(forked.id);
+			this.toolBindings.delete(String(conversation.id));
+			this.toolBindings.set(String(forked.id), binding);
+		}
+		this.activeConversationId = String(forked.id);
 		return forked;
 	}
 
@@ -1166,16 +1184,20 @@ async function main() {
 	return exitCode;
 }
 
-main().then(
-	(code) => {
-		// By now the store is closed, the socket is unlinked and every pending
-		// reply is flushed. Exit explicitly: stdin is resumed, so the event loop
-		// would otherwise keep the process alive forever and Go's supervisor
-		// would have to escalate to SIGTERM on every shutdown.
-		process.exit(code);
-	},
-	(error) => {
-		log.error("sidecar failed to start", { error: error?.stack ?? String(error) });
-		process.exit(1);
-	},
-);
+// Run as a process only when invoked directly (node src/host.js). The tests
+// import the Sidecar class, so the import must not bind the socket.
+if (import.meta.filename === process.argv[1]) {
+	main().then(
+		(code) => {
+			// By now the store is closed, the socket is unlinked and every pending
+			// reply is flushed. Exit explicitly: stdin is resumed, so the event loop
+			// would otherwise keep the process alive forever and Go's supervisor
+			// would have to escalate to SIGTERM on every shutdown.
+			process.exit(code);
+		},
+		(error) => {
+			log.error("sidecar failed to start", { error: error?.stack ?? String(error) });
+			process.exit(1);
+		},
+	);
+}

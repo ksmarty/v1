@@ -13,7 +13,7 @@ React SPA (Vite + TypeScript), both built into a single binary.
 - `cmd/v1/` — entrypoint; wires config → store → server.
 - `internal/config/` — reads all env config once at startup (`Config` + `Load`).
 - `internal/server/` — HTTP API routes, handlers, embedded `dist/` (built SPA).
-- `internal/auth/` — multi-user auth: per-user accounts (bcrypt), sessions bound to a user, admin role, auth middleware (attaches the `*store.User` to the request context). The auth middleware protects `/api/*` and `/preview/*` (401 JSON) but serves the SPA shell + static assets publicly so unauthenticated browsers reach `/login` (password or OIDC); it still attaches the user to the context when a session exists. OIDC users carry an `oidc` flag on the `users` row (auto-set on OIDC sign-in) and can be granted admin via `V1_OIDC_ADMIN_EMAILS`; the Settings Auth page hides the password form for OIDC users (admins keep the OIDC config section). Settings are per-user (`user_settings` table) with a shared/global fallback — the server's `userSetting` helper layers them; instance-level keys (MCP, skills, providers cache, OAuth app credentials) stay global. Projects are strictly owner-scoped (`projects.owner_id`, 404 for non-owners); auth-disabled dev mode skips the ownership gate. An ephemeral project (`projects.ephemeral`, created via the New-project dialog's "Ephemeral" option) is a scratch chat: the dashboard groups these at the top, and a sweep (the dashboard list plus an hourly background job, scoped per owner) archives them once idle for the configured window — the per-user `ephemeral_archive_days` setting, default 1 day (24h), 0 disables auto-archive. Idle is the later of the last user/assistant message and `updated_at`, so sending a message extends the window. The dashboard sorts each group's sessions by their last completed turn and the groups by their most recent session.
+- `internal/auth/` — multi-user auth: per-user accounts (bcrypt), sessions bound to a user, admin role, auth middleware (attaches the `*store.User` to the request context). The auth middleware protects `/api/*` and `/preview/*` (401 JSON) but serves the SPA shell + static assets publicly so unauthenticated browsers reach `/login` (password or OIDC); it still attaches the user to the context when a session exists. OIDC users carry an `oidc` flag on the `users` row (auto-set on OIDC sign-in) and can be granted admin via `V1_OIDC_ADMIN_EMAILS`; the Settings Auth page hides the password form for OIDC users (admins keep the OIDC config section). Settings are per-user (`user_settings` table) with a shared/global fallback — the server's `userSetting` helper layers them; instance-level keys (MCP, skills, providers cache, OAuth app credentials) stay global. Projects are strictly owner-scoped (`projects.owner_id`, 404 for non-owners); auth-disabled dev mode skips the ownership gate. An ephemeral project (`projects.ephemeral`, created via the New-project dialog's "Ephemeral" option) is a scratch chat: the dashboard groups these at the top, and a sweep (the dashboard list plus an hourly background job, scoped per owner) archives them once idle for the configured window — the per-user `ephemeral_archive_days` setting, default 1 day (24h), 0 disables auto-archive. Idle is the later of the last user/assistant message and `updated_at`, so sending a message extends the window. An ephemeral project can be made permanent (dashboard Keep button → `PATCH /api/projects/{id}` with `ephemeral:false`, which also clears `archived` and stops the sweep), and any project — ephemeral or not — can be archived whole (dashboard card menu → Archive project → `POST /api/projects/{id}/archive`, `projects.archived`; nothing is deleted, the dashboard's archived view lists them and unarchive restores — an ephemeral project is made permanent on restore, since it was archived for going idle and would be re-swept). The dashboard sorts each group's sessions by their last completed turn and the groups by their most recent session.
 - `internal/llm/` — OpenAI-compatible client + models.dev provider catalog.
 - `internal/embed/` — memory embeddings: the provider client (`embed.go`), a
   pure-Go BERT-family encoder for the built-in provider (`bert.go`,
@@ -301,13 +301,22 @@ or `make dev`), then report: (1) the new stamped build version (`v1 <version>
   retries reject with `run_active` (409) while a run is active.
 - Agent tools beyond file/command work: `set_project_name` renames the
   project (emits a `project_renamed` event so the UI header updates) — only
-  the project's first session may rename it, later sessions are refused;
+  the project's first session may rename it, later sessions are refused. A
+  project's very first turn injects `newProjectNamingNote`
+  (`internal/agent/agent.go`), telling the model to call `set_project_name`
+  and `set_session_name` before any other work, so naming the thing the user
+  asked for is a visible tool call instead of the project sitting on its
+  opening prompt;
   `run_command_background` starts a command detached from the turn (shared
   `agent.BackgroundManager` on the server): the tool returns a job id, and the
   result is persisted as a user message ("[Background #id: …] finished…") when
   the command completes; the running turn's loop injects it at the next round
   (via `injected_message`), so the model can keep working and react when it
-  arrives; `remember`/`forget` manage
+  arrives — and a job that finishes after the turn closed rides in ahead of
+  the next turn's user message (`harnessPendingBackground` in
+  `internal/server/harness_chat.go` prepends the persisted rows to the
+  submission), so the durable conversation still learns how the command ended;
+  on a failed steer the row is persisted on the spot for that same delivery; `remember`/`forget` manage
   project-scoped memories (sqlite `memories` table, injected into the system
   prompt each turn, browsable in the Memories tab); `ask_user` blocks the
   turn on a questionnaire via the `askRegistry` (mirrors the permission
@@ -340,7 +349,18 @@ or `make dev`), then report: (1) the new stamped build version (`v1 <version>
   The question text renders as markdown in every ask view (the answer stays
   plain text); `screenshot_app` is
   vision-gated (above); `fetch_url` fetches web pages for the model
-  (HTML → text via `golang.org/x/net/html`).
+  (HTML → text via `golang.org/x/net/html`). `vercel_deploy`/`vercel_status`
+  (`agent.VercelTools`, wired by `Server.agentVercelTools`) are offered only
+  when a Vercel account is connected and the project's deploy selector
+  (`projects.vercel_mode`, resolved default "auto") is not "off": deploys go
+  through the same path as the header button (`beginVercelDeploy`/
+  `settleVercelDeploy` in `internal/server/handlers_vercel.go`) but wait for
+  the deployment, target the linked Vercel project or create one named after
+  this v1 project, and record the link on first success; `vercel_deploy` is
+  plan-mode blocked. The selector (Project settings → Vercel: Auto/Always/
+  Never) also drives the header button — auto shows it once the workspace has
+  a `vercel.json` (the `hasVercelJson` field on the project JSON), always
+  shows it regardless, never hides both button and tools.
 - The bundled `delegate` extension runs a task in a separate sub-agent
   conversation (harness `delegate`) and appends `[v1-subagent:<conversationId>]`
   to its result. The delegate card is one clickable card — it never expands
@@ -358,7 +378,12 @@ or `make dev`), then report: (1) the new stamped build version (`v1 <version>
   which emits a `delegate_started` event carrying the child id, so the card can
   open the transcript before the tool returns.
   Host tools called by a delegate resolve through the owning turn's run
-  (`harnessToolRunner.findRun`), so a sub-agent can use file/command tools.
+  (`harnessToolRunner.findRun`), so a sub-agent can use file/command tools. A
+  rewind fork repoints the conversation's tool-binding box at the fork
+  (`toolBindings` in `sidecar/src/host.js`): the wrappers the fork inherited
+  closed over the parent's id, whose `changes` entry a rewind deletes, so a
+  delegate launched right after a retry failed with "no conversation to
+  inherit a model from".
 - Tool results are stored as JSON (the UI parses them) but re-encoded as
   TOON (spec: toon-format/spec) when fed to the model — encoder in
   `internal/agent/toon.go`, applied in `RunChat` history building. The model

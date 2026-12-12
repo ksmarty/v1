@@ -793,6 +793,7 @@ func (s *Server) streamChatTurn(w http.ResponseWriter, r *http.Request, p *store
 		CreateExtension: s.createExtension,
 		CreateSkill:     s.createSkill,
 		ListExtensions:  s.listExtensions,
+		Vercel:          s.agentVercelTools(p, userID),
 		RenderPage: func(ctx context.Context, url string) (string, error) {
 			return screenshot.RenderText(ctx, url)
 		},

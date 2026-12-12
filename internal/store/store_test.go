@@ -382,6 +382,69 @@ func TestScrubStoredMessages(t *testing.T) {
 // Ephemeral projects disappear 24h after their last activity: the sweep hides
 // one that has been idle longer than the window, keeps one with a recent
 // message, and never touches a regular project.
+// Converting a scratch project to permanent and archiving/restoring a whole
+// project are both reversible store operations; the archived list only lists
+// projects with the archived flag.
+func TestProjectEphemeralAndArchive(t *testing.T) {
+	s, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+
+	e := &Project{ID: NewID(), Name: "scratch", Path: t.TempDir(), Ephemeral: true}
+	if err := s.CreateProject(e); err != nil {
+		t.Fatal(err)
+	}
+	p := &Project{ID: NewID(), Name: "real", Path: t.TempDir()}
+	if err := s.CreateProject(p); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := s.UpdateProjectEphemeral(e.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.GetProject(e.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Ephemeral {
+		t.Fatal("project is still ephemeral after conversion")
+	}
+
+	// Archiving hides a project from the dashboard list and shows it in the
+	// archived one; unarchive restores both views.
+	if err := s.SetProjectArchived(p.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	active, err := s.ListProjects()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, a := range active {
+		if a.ID == p.ID {
+			t.Fatal("archived project still listed as active")
+		}
+	}
+	archived, err := s.ListArchivedProjects()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(archived) != 1 || archived[0].ID != p.ID {
+		t.Fatalf("archived list = %+v, want the one archived project", archived)
+	}
+	if err := s.SetProjectArchived(p.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	archived, err = s.ListArchivedProjects()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(archived) != 0 {
+		t.Fatalf("archived list not empty after restore: %+v", archived)
+	}
+}
+
 func TestArchiveExpiredEphemeralProjects(t *testing.T) {
 	s, err := Open(t.TempDir())
 	if err != nil {

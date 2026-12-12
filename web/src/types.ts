@@ -262,7 +262,14 @@ export interface Project {
   instructions?: string;
   autoPush: boolean;
   previewDisabled?: boolean;
+  /** Effective Vercel state: selector "on", or "auto" with a vercel.json present. Server-computed. */
   vercelEnabled: boolean;
+  /** Deploy selector: "auto" (default — button only when a vercel.json exists), "on" (always), "off" (never, including the agent tools). */
+  vercelMode?: 'auto' | 'on' | 'off';
+  /** Whether the workspace has a vercel.json (drives the auto selector). */
+  hasVercelJson?: boolean;
+  /** Linked Vercel project name, once a deploy or import has established it. */
+  vercelProject?: string;
   /** Ephemeral scratch chat: grouped at the top of the dashboard and archived 24h after its last activity. */
   ephemeral?: boolean;
   /** "auto" (default) shows the GitHub tab only when repoUrl is a GitHub repo. */
