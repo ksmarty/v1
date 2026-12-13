@@ -896,6 +896,31 @@ export class Sidecar {
 
 	async abort(params) {
 		const conversation = await this.conversationFor(params);
+		// Stop the sub-agents this turn started FIRST. A delegate child is an
+		// ownerless conversation, so the parent's abort does not reach it, and the
+		// delegate's tool call is a live task of the parent — aborting the parent
+		// alone cannot settle while that call is still waiting on the child. A
+		// stopped turn therefore hung with the card on "Preparing session…" until
+		// Go's abort timed out ("abort failed: context deadline exceeded"), leaving
+		// the child generating into a turn nobody was reading.
+		const children = [...this.delegateParents].filter(
+			([, parentId]) => String(parentId) === String(conversation.id),
+		);
+		await Promise.all(
+			children.map(async ([childId]) => {
+				const child = this.delegateConversations.get(String(childId));
+				if (!child) return;
+				try {
+					await child.abort(this.ctx);
+					log.info("delegate: stopped a sub-agent with its turn", { conversationId: String(childId) });
+				} catch (error) {
+					log.warn("delegate: stopping a sub-agent failed", {
+						conversationId: String(childId),
+						error: String(error),
+					});
+				}
+			}),
+		);
 		await conversation.abort(this.ctx);
 		return { ok: true };
 	}

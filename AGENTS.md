@@ -396,7 +396,20 @@ or `make dev`), then report: (1) the new stamped build version (`v1 <version>
   (`toolBindings` in `sidecar/src/host.js`): the wrappers the fork inherited
   closed over the parent's id, whose `changes` entry a rewind deletes, so a
   delegate launched right after a retry failed with "no conversation to
-  inherit a model from".
+  inherit a model from". A stopped turn stops its sub-agents: `turn.abort`
+  aborts the delegate children of that conversation BEFORE the parent, because
+  a child is an ownerless conversation the parent's abort does not reach and
+  the delegate's tool call is a live task of the parent — aborting the parent
+  alone cannot settle while that call still waits on the child, which hung a
+  stopped turn on "Preparing session…" until Go's abort timed out (`abort
+  failed: context deadline exceeded`) with the child still generating into a
+  turn nobody read. `sidecar/test/delegate.test.mjs` drives a real delegate end
+  to end against a scripted endpoint and pins the whole path: a child answers
+  after a second ensure for a DIFFERENT model on the same upstream (the
+  catalog-erasure regression — without the union in `registerProvider` that turn
+  settles `unanswered` with reason `no_model` and no provider request at all),
+  the child id reaches the host through `delegate.attach`, and a stop aborts a
+  stalled child instead of waiting on it.
 - Tool results are stored as JSON (the UI parses them) but re-encoded as
   TOON (spec: toon-format/spec) when fed to the model — encoder in
   `internal/agent/toon.go`, applied in `RunChat` history building. The model
