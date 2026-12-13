@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -70,16 +71,32 @@ func Read(root, id string) (string, error) {
 }
 
 // Search queries the SkillsMP index.
+//
+// The marketplace moved to `GET /api/v1/skills/search?q=…&limit=…` and retired
+// the original `/api/skills?search=…`, which Cloudflare now rejects (403 "Attention
+// Required") — every search surfaced as a 502 from the handler. The response is
+// also wrapped: `{"success":true,"data":{"skills":[…]}}`, with the repository
+// location folded into `githubUrl` (`…/tree/<branch>/<path>`) rather than the
+// separate `route` object the old payload carried. Anonymous access is allowed
+// with lower rate limits; `V1_SKILLSMP_API_KEY` raises them when set.
 func Search(ctx context.Context, q string, limit int) ([]Skill, error) {
+	return search(ctx, apiBase, q, limit)
+}
+
+func search(ctx context.Context, base, q string, limit int) ([]Skill, error) {
 	if limit <= 0 || limit > 50 {
 		limit = 20
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet,
-		apiBase+"/api/skills?search="+escape(q)+"&limit="+fmt.Sprint(limit), nil)
+		base+"/api/v1/skills/search?q="+escape(q)+"&limit="+strconv.Itoa(limit), nil)
 	if err != nil {
 		return nil, err
 	}
 	req.Header.Set("User-Agent", "v1")
+	req.Header.Set("Accept", "application/json")
+	if key := os.Getenv("V1_SKILLSMP_API_KEY"); key != "" {
+		req.Header.Set("Authorization", "Bearer "+key)
+	}
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		return nil, err
@@ -89,27 +106,38 @@ func Search(ctx context.Context, q string, limit int) ([]Skill, error) {
 		return nil, fmt.Errorf("skillsmp API error (HTTP %d)", resp.StatusCode)
 	}
 	var out struct {
-		Skills []struct {
-			ID          string `json:"id"`
-			Name        string `json:"name"`
-			Author      string `json:"author"`
-			Description string `json:"description"`
-			GitHubURL   string `json:"githubUrl"`
-			Stars       int64  `json:"stars"`
-			Branch      string `json:"branch"`
-			Route       struct {
-				OwnerSlug       string `json:"ownerSlug"`
-				RepoSlug        string `json:"repoSlug"`
-				RouteSlug       string `json:"routeSlug"`
-				SourceSkillPath string `json:"sourceSkillPath"`
-			} `json:"route"`
-		} `json:"skills"`
+		Success bool   `json:"success"`
+		Error   string `json:"error"`
+		Message string `json:"message"`
+		Data    struct {
+			Skills []struct {
+				ID              string `json:"id"`
+				Name            string `json:"name"`
+				Author          string `json:"author"`
+				Description     string `json:"description"`
+				GitHubURL       string `json:"githubUrl"`
+				SkillURL        string `json:"skillUrl"`
+				Stars           int64  `json:"stars"`
+				ContentLanguage string `json:"contentLanguage"`
+				UpdatedAt       int64  `json:"updatedAt"`
+			} `json:"skills"`
+		} `json:"data"`
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&out); err != nil {
 		return nil, err
 	}
-	skills := make([]Skill, 0, len(out.Skills))
-	for _, s := range out.Skills {
+	if !out.Success {
+		msg := out.Message
+		if msg == "" {
+			msg = out.Error
+		}
+		if msg == "" {
+			msg = "request rejected"
+		}
+		return nil, fmt.Errorf("skillsmp API error: %s", msg)
+	}
+	skills := make([]Skill, 0, len(out.Data.Skills))
+	for _, s := range out.Data.Skills {
 		sk := Skill{
 			ID:          s.ID,
 			Name:        s.Name,
@@ -117,32 +145,21 @@ func Search(ctx context.Context, q string, limit int) ([]Skill, error) {
 			Description: s.Description,
 			GitHubURL:   s.GitHubURL,
 			Stars:       s.Stars,
-			Branch:      s.Branch,
-			Owner:       s.Route.OwnerSlug,
-			Repo:        s.Route.RepoSlug,
-			SourcePath:  s.Route.SourceSkillPath,
+			SkillsMPURL: s.SkillURL,
+			Branch:      "main",
+			SourcePath:  ".",
 		}
+		// The repository location comes from the GitHub URL alone now, so a
+		// skill installs from the directory the entry actually names.
+		sk.Owner, sk.Repo, sk.Branch, sk.SourcePath = parseGitHubSource(s.GitHubURL)
 		if sk.Branch == "" {
 			sk.Branch = "main"
 		}
-		// Link to the skill's page on SkillsMP, not its GitHub repo.
-		if s.Route.OwnerSlug != "" && s.Route.RepoSlug != "" && s.Route.RouteSlug != "" {
-			sk.SkillsMPURL = fmt.Sprintf("%s/creators/%s/%s/%s", apiBase, s.Route.OwnerSlug, s.Route.RepoSlug, s.Route.RouteSlug)
-		}
-		// Fall back to parsing the GitHub URL when route metadata is missing.
-		if sk.Owner == "" || sk.Repo == "" {
-			owner, repo, rest := parseGitHubURL(s.GitHubURL)
-			sk.Owner, sk.Repo = owner, repo
-			if sk.SourcePath == "" && strings.Contains(rest, "/tree/") {
-				parts := strings.SplitN(rest, "/tree/", 2)
-				if len(parts) == 2 && parts[0] != "" {
-					sk.Branch = parts[0]
-					sk.SourcePath = strings.TrimPrefix(parts[1], "/")
-				}
-			}
-		}
 		if sk.SourcePath == "" {
 			sk.SourcePath = "."
+		}
+		if sk.SkillsMPURL == "" && sk.Owner != "" && sk.Repo != "" {
+			sk.SkillsMPURL = fmt.Sprintf("%s/creators/%s/%s", apiBase, sk.Owner, sk.Repo)
 		}
 		skills = append(skills, sk)
 	}
@@ -157,7 +174,27 @@ func parseGitHubURL(u string) (owner, repo, rest string) {
 	if len(parts) < 2 {
 		return "", "", ""
 	}
+	if len(parts) == 2 {
+		return parts[0], parts[1], ""
+	}
 	return parts[0], parts[1], strings.TrimPrefix(parts[2], "/")
+}
+
+// parseGitHubSource splits a marketplace `githubUrl` into the repository and the
+// location inside it. The marketplace points at a tree URL
+// (`https://github.com/owner/repo/tree/<branch>/<dir>`), so the branch and the
+// directory both have to be recovered from it; a plain repository URL leaves
+// them empty, and the caller defaults to the default branch and the root.
+func parseGitHubSource(u string) (owner, repo, branch, path string) {
+	var rest string
+	owner, repo, rest = parseGitHubURL(u)
+	rest = strings.Trim(rest, "/")
+	if !strings.HasPrefix(rest, "tree/") {
+		return owner, repo, "", ""
+	}
+	rest = strings.TrimPrefix(rest, "tree/")
+	branch, path, _ = strings.Cut(rest, "/")
+	return owner, repo, strings.Trim(branch, "/"), strings.Trim(path, "/")
 }
 
 func escape(s string) string {

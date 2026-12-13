@@ -128,7 +128,19 @@ React SPA (Vite + TypeScript), both built into a single binary.
   `create_skill` (version + changelog required, same-or-older refused) as well
   as from the Skills settings page and the SkillsMP marketplace. The Skills
   tab's New button starts a skill-authoring chat in the Skills project, the same
-  shape as the Extensions tab's New (both use `NewAuthoringDialog`).
+  shape as the Extensions tab's New (both use `NewAuthoringDialog`). The
+  marketplace client speaks SkillsMP's v1 REST API —
+  `GET /api/v1/skills/search?q=…&limit=…`, envelope `{success, data:{skills}}`,
+  `V1_SKILLSMP_API_KEY` sent as a bearer token when set and anonymous (lower
+  rate limits) otherwise. The original `/api/skills?search=…` was retired and
+  Cloudflare now answers it with a 403 block page, which reached the user as a
+  502 from `handleSkillsSearch` (`writeError(..., StatusBadGateway, ...)` on any
+  search error). The payload names the repository as a tree URL in `githubUrl`,
+  so `parseGitHubSource` recovers owner/repo/branch/path from it — install and
+  preview both derive from that — and `parseGitHubURL` has to tolerate a
+  two-segment URL, since a bare `owner/repo` panicked it on `parts[2]`.
+  `internal/skills/skills_test.go` pins the payload contract against a recorded
+  response.
 - `web/` — React frontend; built into `internal/server/dist` for embedding.
 
 ## Key commands
