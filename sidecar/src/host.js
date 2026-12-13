@@ -178,6 +178,11 @@ export class Sidecar {
 		this.discoveredTools = new Map();
 		/** The conversation the most recent turn belongs to; a delegate inherits from it. */
 		this.activeConversationId = null;
+		/**
+		 * provider key → the provider spec the last ensure registered, so a model ref
+		 * a delegate inherits can be registered again if the registry lost it.
+		 */
+		this.providerSpecs = new Map();
 		// Carries the invoking conversation into a tool call, which pi-durable does
 		// not tell the tool about.
 		this.conversationContext = new AsyncLocalStorage();
@@ -260,6 +265,7 @@ export class Sidecar {
 			...provider,
 			modelId: model?.modelId ?? provider.modelId,
 		});
+		this.providerSpecs.set(providerId, provider);
 		// Go owns the tool definitions, and it has already applied vision, the
 		// user's disabled tools, plan mode and the project's MCP tools, so the
 		// set installed here is exactly what the built-in loop would advertise.
@@ -627,6 +633,7 @@ export class Sidecar {
 		if (!inherited) {
 			throw new Error("delegate: no conversation to inherit a model from (run a turn first)");
 		}
+		this.ensureInheritedModelRegistered(inherited.model);
 		// The child inherits the parent's agent but not the delegate tool itself: a
 		// sub-agent that can delegate again spawns an unbounded chain, and every
 		// level costs a full model call. In "all" mode the tool list is an array to
@@ -699,6 +706,34 @@ export class Sidecar {
 	/** The child's final assistant text and tool usage, read across its transcript. */
 	async readAnswer(conversation, maxChars) {
 		return readDelegateAnswer(conversation, maxChars, this.ctx);
+	}
+
+	/**
+	 * A delegate inherits the asking turn's model ref, and pi-durable resolves it
+	 * from the runtime model store when the child runs. The registry keeps every
+	 * model registered for a key, so it normally resolves; this covers the ref
+	 * outliving what the registry holds (a picker switch, a rejoin that re-ensured
+	 * another model, a store rebuilt under a running conversation), which surfaced
+	 * as `Model <key>/<modelId> is not available` inside the sub-agent.
+	 */
+	ensureInheritedModelRegistered(model) {
+		if (!model?.provider || !model.modelId) return;
+		if (this.models.getModel(model.provider, model.modelId)) return;
+		const spec = this.providerSpecs.get(model.provider);
+		if (!spec) return;
+		try {
+			registerProvider(this.models, { ...spec, modelId: model.modelId });
+			log.info("delegate: re-registered the inherited model", {
+				provider: model.provider,
+				modelId: model.modelId,
+			});
+		} catch (error) {
+			log.warn("delegate: the inherited model is not in the provider's catalog", {
+				provider: model.provider,
+				modelId: model.modelId,
+				error: String(error),
+			});
+		}
 	}
 
 	async conversationFor(params) {

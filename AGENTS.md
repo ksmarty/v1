@@ -100,6 +100,19 @@ React SPA (Vite + TypeScript), both built into a single binary.
   inheritance for a spec that arrives without `maxTokens`/`reasoning`
   (`omitempty` drops both), so a third-party spec cannot silently reintroduce
   the 8192 cap either.
+  INVARIANT: a model a live conversation is configured with must stay resolvable
+  in the runtime model store. `registerProvider` (`sidecar/src/provider.js`)
+  UNIONS every model registered for the same provider key instead of replacing
+  the provider's entry with the ensure's subset: an ensure carries only the
+  turn's own model plus the client's configured list, and pi-durable resolves a
+  conversation's model ref from that store on every round, so a wholesale
+  replacement erased the models of every other chat on the same upstream — the
+  next round failed with `Model <provider>/<modelId> is not available` (reason
+  `no_model`) and a delegate child, which inherits its parent's ref, could not
+  start at all, in a conversation that had been working moments earlier. The
+  cache is per model store (`WeakMap`) and keyed by base URL + credential hash,
+  so two entries for one upstream never share a catalog;
+  `sidecar/test/provider.test.mjs` pins the union.
   A hook names its task as a string (e.g. `pi.generation`) because the extension
   file can't import pi-durable's task objects.
 - `internal/store/` — SQLite (settings, sessions, projects, messages).

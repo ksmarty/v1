@@ -17,8 +17,23 @@ import { stream as openaiStream, streamSimple as openaiStreamSimple } from "@ear
 import { log } from "./log.js";
 import { builtinModel } from "./modeldata.js";
 
-/** Models registered so far: key → signature of the descriptor it was built from. */
-const registered = new Map();
+/**
+ * Providers registered so far, per model store: store → (key → the signature it
+ * was built from plus every model registered on it). The model set is
+ * cumulative, not per-ensure — see `registerProvider`. Keyed by store because the
+ * cache describes what that store holds: a second store (a test's, or a rebuilt
+ * runtime's) starts empty and must be registered into.
+ */
+const registrations = new WeakMap();
+
+function registrationsOf(models) {
+	let byKey = registrations.get(models);
+	if (!byKey) {
+		byKey = new Map();
+		registrations.set(models, byKey);
+	}
+	return byKey;
+}
 
 /** A stable, collision-resistant provider id for this upstream + credential. */
 export function providerKey(config) {
@@ -29,7 +44,7 @@ export function providerKey(config) {
 	return `${config.id}#${digest}`;
 }
 
-function signatureOf(config) {
+function signatureOf(config, modelIds) {
 	return JSON.stringify({
 		baseUrl: config.baseUrl,
 		api: config.api,
@@ -37,7 +52,7 @@ function signatureOf(config) {
 		// Included so a provider whose static headers changed is re-registered
 		// rather than reused with the headers it was first built with.
 		headers: Object.entries(config.headers ?? {}).sort(([a], [b]) => a.localeCompare(b)),
-		models: (config.models ?? []).map((model) => model.id),
+		models: modelIds,
 	});
 }
 
@@ -124,14 +139,29 @@ export function registerProvider(models, config) {
 	if (!config.baseUrl) throw new Error(`provider ${config.id}: baseUrl is required`);
 
 	const key = providerKey(config);
-	const signature = signatureOf(config);
-	if (registered.get(key) === signature) {
-		const modelId = pickModelId(config);
-		return { providerId: key, modelId };
-	}
+	const supplied = (config.models ?? []).map((model) => modelDescriptor(model, key, config));
+	if (supplied.length === 0) throw new Error(`provider ${config.id}: no models supplied`);
 
-	const descriptors = (config.models ?? []).map((model) => modelDescriptor(model, key, config));
-	if (descriptors.length === 0) throw new Error(`provider ${config.id}: no models supplied`);
+	// An ensure carries only the models THIS turn needs (the turn's own model plus
+	// the ones the client lists), so registering that subset as the provider's whole
+	// catalog drops every other model on the same upstream. pi-durable resolves a
+	// conversation's model from this store on every round (`runtime.models`), and a
+	// delegate child inherits its parent's model ref, so the drop surfaced as
+	// `Model <provider>/<modelId> is not available` (reason `no_model`) in a
+	// conversation that had been working — the very next round of it, or its
+	// delegate, failed once any other chat registered the same provider for a
+	// different model. Keep the union of every model registered for this key.
+	const previous = registrationsOf(models).get(key);
+	const merged = new Map(previous?.descriptors ?? []);
+	for (const descriptor of supplied) merged.set(descriptor.id, descriptor);
+	const descriptors = [...merged.values()];
+	const signature = signatureOf(
+		config,
+		descriptors.map((model) => model.id),
+	);
+	if (previous?.signature === signature) {
+		return { providerId: key, modelId: pickModelId(config) };
+	}
 
 	const sessionHeader = config.sessionHeader;
 	const staticHeaders = config.headers ?? {};
@@ -165,7 +195,7 @@ export function registerProvider(models, config) {
 			...(api ? { api } : {}),
 		}),
 	);
-	registered.set(key, signature);
+	registrationsOf(models).set(key, { signature, descriptors: merged });
 	log.info("provider registered", {
 		provider: config.id,
 		key,
