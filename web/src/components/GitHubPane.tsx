@@ -24,6 +24,12 @@ const repoCache = new Map<
 // project's GitHub repository (private repos need a token configured in
 // Settings). The repository is set in Project settings and pushed in here as
 // `repoUrl`.
+//
+// GitHub's API has no native link from a release to a published container
+// package, but ghcr tags mirror release tags (v1.2.3), so when a repo has both
+// releases and images the image is listed as an artifact of the release whose
+// tag it matches instead of as its own section.
+const releaseTagKey = (tag: string) => tag.trim().replace(/^v/i, '').toLowerCase();
 export default function GitHubPane({ repoUrl }: { repoUrl?: string }) {
   const repo = useMemo(() => {
     const s = (repoUrl ?? '').trim();
@@ -139,6 +145,22 @@ export default function GitHubPane({ repoUrl }: { repoUrl?: string }) {
 
   const repoHref = repo.includes('/') ? `https://github.com/${repo}` : '';
 
+  // release-tag key → the image + tag that carries it
+  const imageByRelease = useMemo(() => {
+    const m = new Map<string, { img: GitHubContainerImage; tag: string }>();
+    for (const img of images ?? []) {
+      for (const tag of img.tags ?? []) {
+        const key = releaseTagKey(tag);
+        if (key && !m.has(key)) m.set(key, { img, tag });
+      }
+    }
+    return m;
+  }, [images]);
+  const imagesInReleases = Boolean(
+    images?.length &&
+      releases?.some((rel) => rel.tagName && imageByRelease.has(releaseTagKey(rel.tagName))),
+  );
+
   return (
     <div className="flex h-full min-h-0 flex-col overflow-y-auto v1-no-scrollbar">
       <div className="flex items-center justify-between gap-2 border-b border-border p-3">
@@ -185,7 +207,7 @@ export default function GitHubPane({ repoUrl }: { repoUrl?: string }) {
 
       {error && <div className="p-3"><ErrorBox message={error} /></div>}
 
-      {images !== null && images.length > 0 && (
+      {images !== null && images.length > 0 && !imagesInReleases && (
         <div className="p-3">
           <h3 className="mb-2 flex items-center gap-2 text-xs font-semibold uppercase tracking-wide text-dim">
             <IconGitHub className="h-3.5 w-3.5" /> Container images · <span className="font-mono">{owner || '—'}</span>
@@ -235,7 +257,10 @@ export default function GitHubPane({ repoUrl }: { repoUrl?: string }) {
             <IconGitHub className="h-3.5 w-3.5" /> Releases
           </h3>
           <ul className="space-y-1.5">
-            {releases.slice(0, 10).map((rel) => (
+            {releases.slice(0, 10).map((rel) => {
+              const artifact = rel.tagName ? imageByRelease.get(releaseTagKey(rel.tagName)) : undefined;
+              const artifactHref = artifact?.img.url || '';
+              return (
               <li key={rel.id} className="rounded-md border border-border bg-surface/50 p-2 text-sm">
                 <div className="flex items-center justify-between gap-2">
                   <span className="truncate font-medium text-text">
@@ -267,8 +292,30 @@ export default function GitHubPane({ repoUrl }: { repoUrl?: string }) {
                     <span>{new Date(rel.publishedAt || rel.createdAt).toLocaleString()}</span>
                   )}
                 </div>
+                {artifact && (
+                  <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[11px] text-dim">
+                    <span className="text-subtle">image artifact</span>
+                    {artifactHref ? (
+                      <a
+                        href={artifactHref}
+                        target="_blank"
+                        rel="noreferrer"
+                        title="Open container image"
+                        className="inline-flex items-center gap-1 rounded bg-border/60 px-1.5 py-0.5 font-mono text-text transition-colors hover:bg-border"
+                      >
+                        {artifact.img.full}:{artifact.tag}
+                        <IconExternalLink className="h-2.5 w-2.5" />
+                      </a>
+                    ) : (
+                      <code className="rounded bg-border/60 px-1.5 py-0.5 font-mono text-text">
+                        {artifact.img.full}:{artifact.tag}
+                      </code>
+                    )}
+                  </div>
+                )}
               </li>
-            ))}
+              );
+            })}
           </ul>
         </div>
       )}

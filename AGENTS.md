@@ -554,7 +554,12 @@ or `make dev`), then report: (1) the new stamped build version (`v1 <version>
   list on a ghcr 404/NAME_UNKNOWN or 403/DENIED instead of a 502), Releases
   (`GET /api/github/releases`) lists published releases newest first, and each
   workflow run row puts a small icon "view run" link directly to the right of
-  its status badge (the badge itself links to the run too). Project settings
+  its status badge (the badge itself links to the run too). When a repo has
+  both releases and ghcr images whose tag matches a release tag (normalized,
+  leading `v` ignored), the separate Container images section is hidden and
+  each matching release lists the `image:tag` as an artifact (GitHub exposes no
+  native release→package link, so tag matching is the join; no match at all
+  keeps the images section). Project settings
   save the text fields (name/instructions/repo)
   through a scoped Save button under them, while each toggle saves immediately.
   Memories are edited in a full-screen `Dialog` with a tags field.
