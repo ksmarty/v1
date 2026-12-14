@@ -297,3 +297,139 @@ func TestDialMissingSocketFails(t *testing.T) {
 		t.Fatal("expected dial to fail")
 	}
 }
+
+// An oversized frame used to tear the connection down, which restarted the
+// sidecar and killed every running turn along with it. It now fails only the
+// call it answered (or the request it carried), and the connection carries on.
+func TestOversizeReplyFailsTheCallNotTheConnection(t *testing.T) {
+	client := newPipeClient(t)
+	peer := client.peer
+
+	callErr := make(chan error, 1)
+	go func() {
+		var out any
+		callErr <- client.conn.Call(context.Background(), "conversation.entries", nil, &out)
+	}()
+	id := client.nextRequestID(t)
+
+	// A snapshot-shaped reply past the cap: the reader has to drain it without
+	// buffering the payload and without killing the connection.
+	head := `{"jsonrpc":"2.0","id":` + id + `,"result":{"entries":["`
+	suffix := `"]}}` + "\n"
+	go func() {
+		_, _ = peer.Write([]byte(head))
+		chunk := []byte(strings.Repeat("x", 1<<20))
+		for written := 0; written < maxLine+(1<<20); written += len(chunk) {
+			if _, err := peer.Write(chunk); err != nil {
+				return
+			}
+		}
+		_, _ = peer.Write([]byte(suffix))
+		_ = peer.Flush()
+	}()
+
+	select {
+	case err := <-callErr:
+		if err == nil || !strings.Contains(err.Error(), "exceeds") {
+			t.Fatalf("err = %v, want an 'exceeds' error", err)
+		}
+	case <-time.After(20 * time.Second):
+		t.Fatal("the oversized reply never settled the call")
+	}
+	if err := client.conn.Err(); err != nil {
+		t.Fatalf("the connection was torn down: %v", err)
+	}
+
+	// The same connection still speaks: a normal call round-trips.
+	go func() {
+		var out any
+		callErr <- client.conn.Call(context.Background(), "conversation.usage", nil, &out)
+	}()
+	id = client.nextRequestID(t)
+	if _, err := peer.Write([]byte(`{"jsonrpc":"2.0","id":` + id + `,"result":{"ok":true}}` + "\n")); err != nil {
+		t.Fatalf("write reply: %v", err)
+	}
+	if err := peer.Flush(); err != nil {
+		t.Fatalf("flush reply: %v", err)
+	}
+	select {
+	case err := <-callErr:
+		if err != nil {
+			t.Fatalf("the connection stopped working after an oversized frame: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the follow-up call never completed")
+	}
+}
+
+// An oversized request from the peer is answered, so its call fails instead of
+// waiting out its own timeout.
+func TestOversizeRequestIsAnsweredWithAnError(t *testing.T) {
+	client := newPipeClient(t)
+	go func() {
+		_, _ = client.peer.Write([]byte(`{"jsonrpc":"2.0","id":7,"method":"tool.call","params":{"content":"`))
+		chunk := []byte(strings.Repeat("x", 1<<20))
+		for written := 0; written < maxLine+(1<<20); written += len(chunk) {
+			if _, err := client.peer.Write(chunk); err != nil {
+				return
+			}
+		}
+		_, _ = client.peer.Write([]byte(`"}}` + "\n"))
+		_ = client.peer.Flush()
+	}()
+
+	reply := make(chan string, 1)
+	go func() {
+		line, err := client.peer.ReadBytes('\n')
+		if err != nil {
+			reply <- ""
+			return
+		}
+		reply <- string(line)
+	}()
+	select {
+	case line := <-reply:
+		if !strings.Contains(line, `"id":7`) || !strings.Contains(line, "response too large") {
+			t.Fatalf("reply = %q, want an error naming request 7", line)
+		}
+	case <-time.After(20 * time.Second):
+		t.Fatal("the oversized request got no answer")
+	}
+	if err := client.conn.Err(); err != nil {
+		t.Fatalf("the connection was torn down: %v", err)
+	}
+}
+
+type pipeClient struct {
+	conn *Conn
+	peer *bufio.ReadWriter
+	ids  chan string
+}
+
+// newPipeClient wires a Conn to a raw peer so a test can write frames the
+// package's own writer would refuse (or never produce).
+func newPipeClient(t *testing.T) *pipeClient {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	clientEnd, serverEnd := net.Pipe()
+	conn := newConn(ctx, clientEnd, nil, func(string, ...any) {})
+	t.Cleanup(func() { conn.Close() })
+	return &pipeClient{conn: conn, peer: bufio.NewReadWriter(bufio.NewReader(serverEnd), bufio.NewWriterSize(serverEnd, 1<<20)), ids: make(chan string, 8)}
+}
+
+// nextRequestID reads the next request the Conn sent and returns its id.
+func (p *pipeClient) nextRequestID(t *testing.T) string {
+	t.Helper()
+	line, err := p.peer.ReadBytes('\n')
+	if err != nil {
+		t.Fatalf("read request: %v", err)
+	}
+	var req struct {
+		ID json.RawMessage `json:"id"`
+	}
+	if err := json.Unmarshal(line, &req); err != nil || len(req.ID) == 0 {
+		t.Fatalf("request = %q (%v)", line, err)
+	}
+	return string(req.ID)
+}

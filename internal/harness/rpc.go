@@ -7,6 +7,7 @@ package harness
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -34,8 +35,14 @@ const (
 const ProtocolVersion = 1
 
 // maxLine caps a single protocol line. Tool results and event batches are the
-// largest payloads; the sidecar caps tool output well below this.
-const maxLine = 32 << 20
+// largest payloads; the sidecar caps what it sends at the same number, so a
+// frame above it is a bug, not a big payload. A frame that is still too large is
+// dropped and its request failed — never the connection, which would restart the
+// sidecar and kill every running turn along with it.
+const maxLine = 64 << 20
+
+// frameHeadLimit is how much of an oversized frame is kept for identifying it.
+const frameHeadLimit = 4 << 10
 
 var (
 	// ErrNotRunning is returned by Call when the sidecar is not connected.
@@ -323,13 +330,11 @@ func (c *Conn) shutdown(err error) {
 // fails, then tears the connection down.
 func (c *Conn) readLoop() {
 	for {
-		line, err := c.r.ReadBytes('\n')
+		line, head, err := c.readFrame()
 		if len(line) > 0 {
-			if len(line) > maxLine {
-				c.CloseWithError(fmt.Errorf("harness: incoming message exceeds %d bytes", maxLine))
-				return
-			}
 			c.handleLine(line)
+		} else if len(head) > 0 {
+			c.dropOversizeFrame(head)
 		}
 		if err != nil {
 			if errors.Is(err, io.EOF) {
@@ -339,6 +344,108 @@ func (c *Conn) readLoop() {
 			}
 			return
 		}
+	}
+}
+
+// readFrame reads one newline-delimited frame. A frame larger than maxLine is
+// drained instead of buffered and comes back through head, so one oversized
+// payload costs one failed call rather than the whole connection: the sidecar
+// sends the entire transcript in its watch snapshot, and a long conversation
+// with screenshots in it used to blow past the cap on every reattach.
+func (c *Conn) readFrame() (line, head []byte, err error) {
+	var buf []byte
+	overflow := false
+	for {
+		chunk, rerr := c.r.ReadSlice('\n')
+		// The first few KB of every frame are kept, so a frame that is dropped
+		// for size can still be attributed to its request.
+		if len(head) < frameHeadLimit {
+			head = append(head, chunk[:min(len(chunk), frameHeadLimit-len(head))]...)
+		}
+		if !overflow {
+			if len(buf)+len(chunk) > maxLine {
+				overflow = true
+				buf = nil
+			} else {
+				buf = append(buf, chunk...)
+			}
+		}
+		if rerr == nil {
+			break
+		}
+		if !errors.Is(rerr, bufio.ErrBufferFull) {
+			return nil, nil, rerr
+		}
+	}
+	if overflow {
+		return nil, head, nil
+	}
+	return buf, nil, nil
+}
+
+// dropOversizeFrame settles whatever the dropped frame asked for. Without this
+// the peer's call waits out its own timeout, and a reply we needed leaves the
+// caller hanging forever.
+func (c *Conn) dropOversizeFrame(head []byte) {
+	id, isRequest := frameHead(head)
+	err := fmt.Errorf("harness: incoming message exceeds %d bytes", maxLine)
+	if id == 0 {
+		c.logf("%v; dropped", err)
+		return
+	}
+	if isRequest {
+		c.logf("%v; answering request %d with an error", err, id)
+		_ = c.write(rpcMessage{
+			JSONRPC: "2.0",
+			ID:      json.RawMessage(strconv.FormatUint(id, 10)),
+			Error:   &RPCError{Code: CodeInternalError, Message: "response too large"},
+		})
+		return
+	}
+	c.logf("%v; failing request %d", err, id)
+	c.failPending(id, err)
+}
+
+// frameHead recovers a frame's request id, and whether it is a request rather
+// than a reply, from the part of it that was kept. The payload itself is never
+// parsed: it was too large to buffer.
+func frameHead(head []byte) (id uint64, isRequest bool) {
+	method, result := bytes.Index(head, []byte(`"method"`)), bytes.Index(head, []byte(`"result"`))
+	isRequest = method >= 0 && (result < 0 || method < result)
+	idx := bytes.Index(head, []byte(`"id"`))
+	if idx < 0 {
+		return 0, isRequest
+	}
+	rest := bytes.TrimLeft(head[idx+len(`"id"`):], " \t\r\n")
+	rest = bytes.TrimPrefix(rest, []byte(":"))
+	rest = bytes.TrimLeft(rest, " \t\r\n")
+	rest = bytes.TrimPrefix(rest, []byte(`"`))
+	end := 0
+	for end < len(rest) && rest[end] >= '0' && rest[end] <= '9' {
+		end++
+	}
+	if end == 0 {
+		return 0, isRequest
+	}
+	n, err := strconv.ParseUint(string(rest[:end]), 10, 64)
+	if err != nil {
+		return 0, isRequest
+	}
+	return n, isRequest
+}
+
+func (c *Conn) failPending(id uint64, cause error) {
+	c.mu.Lock()
+	ch := c.pending[id]
+	delete(c.pending, id)
+	c.mu.Unlock()
+	if ch == nil {
+		return
+	}
+	ch <- &rpcMessage{
+		JSONRPC: "2.0",
+		ID:      json.RawMessage(strconv.FormatUint(id, 10)),
+		Error:   &RPCError{Code: CodeInternalError, Message: cause.Error()},
 	}
 }
 

@@ -970,7 +970,7 @@ export class Sidecar {
 		const stream = await watchEvents(this.harness, conversation.id, this.ctx);
 		const conversationKey = String(conversation.id);
 		const send = (events) =>
-			this.bridge.notify("event", { subscriptionId, conversationId: conversationKey, events });
+			this.bridge.notify("event", { subscriptionId, conversationId: conversationKey, events: events.map(snapshotForBridge) });
 		// The snapshot first, so Go can initialise state before deltas arrive.
 		await send([stream.snapshot]);
 		stream.start(async (events) => {
@@ -1127,6 +1127,23 @@ function fail(message) {
  */
 function compact(value) {
 	return Object.fromEntries(Object.entries(value).filter(([, item]) => item !== undefined));
+}
+
+/**
+ * Shrink a watch snapshot for the bridge.
+ *
+ * pi-durable puts the conversation's WHOLE transcript in the snapshot, tool
+ * results and screenshot images included, and Go ships it as one JSON line. A
+ * long conversation therefore made every reattach a multi-megabyte frame — past
+ * the bridge's line cap, and past a buffered read, which tore the connection
+ * down and restarted the sidecar under every other running turn. Go never reads
+ * the entries (it keeps its own transcript and consumes only the live events),
+ * so the count is all it gets.
+ */
+export function snapshotForBridge(event) {
+	if (!event || event.type !== "snapshot" || !Array.isArray(event.entries)) return event;
+	const { entries, ...rest } = event;
+	return { ...rest, entryCount: entries.length };
 }
 
 async function main() {
