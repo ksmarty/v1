@@ -89,8 +89,9 @@ func (s *Server) handleGetPrompts(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"prompts":  s.promptsFor(user.ID),
 		"activeId": active,
-		// What runs today, so the UI can show it next to the picker.
-		"effective": s.effectiveSystemPrompt(user.ID),
+		// What an un-overridden project runs today (the active prompt, else the
+		// legacy override, else the built-in base), so the UI can say so.
+		"effective": s.systemPromptForProject(user.ID, nil),
 	})
 }
 
