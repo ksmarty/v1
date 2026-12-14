@@ -408,7 +408,13 @@ or `make dev`), then report: (1) the new stamped build version (`v1 <version>
   `V1_SYSTEM_PROMPT`. A project pointing at a deleted prompt falls back instead
   of failing the turn. Resolution happens once in `streamChatTurn`, so the
   harness path inherits it through `agent.BuildSystemPrompt`, and project custom
-  instructions are appended to whichever prompt runs.
+  `instructions` are appended to whichever prompt runs. The Settings → System
+  prompts page is a list of prompt rows with per-row actions (set active,
+  edit, delete) like the providers list: clicking a row opens the editor
+  modal. The fallback/default prompt is the first row in the list (not a
+  separate form) and is editable too, with a Reset-to-default button that
+  clears the `keySystemPrompt` override back to the built-in base (or
+  `V1_SYSTEM_PROMPT`); GET/PUT carry it as `fallback`/`default`.
 - The bundled `delegate` extension runs a task in a separate sub-agent
   conversation (harness `delegate`) and appends `[v1-subagent:<conversationId>]`
   to its result. The delegate card is one clickable card — it never expands
@@ -480,7 +486,12 @@ or `make dev`), then report: (1) the new stamped build version (`v1 <version>
   harness sends it when a round's committed text is not an extension of what
   streamed (retry/abort), so a stale fragment isn't glued on. `write_file`
   content and `read_file` output are syntax-highlighted for the file's
-  language (`highlightFile` in `web/src/markdown.ts`).
+  language (`highlightFile` in `web/src/markdown.ts`). Markdown previews in the
+  Files tab render relative image paths (e.g. `./docs/shot.png` in a README)
+  through `GET /api/projects/{id}/raw?path=…` (`handleRawFile` in
+  `internal/server/handlers_projects.go`), which serves an extension-whitelisted
+  image (`rawImageTypes`) with a sandboxing CSP — never HTML/JS, so the endpoint
+  is not a same-origin script host.
 - The chat composer is a markdown editor: Enter continues a list marker,
   double-space on a list line indents it one level, and Backspace on an empty
   indented item (depth 2+) un-indents it. Holding the composer's `+` button
@@ -534,7 +545,14 @@ or `make dev`), then report: (1) the new stamped build version (`v1 <version>
   `repoUrl` from the working tree's `origin` remote (`gitops.RemoteURL`) when
   the user hasn't linked one, so `showGitHubTab` can offer the tab on its own;
   linking or creating a repo in the Git tab refetches the project so the tab
-  appears immediately. Project settings save the text fields (name/instructions)
+  appears immediately. The pane's Always-shown controls are the repo field and
+  an icon button opening the repo on GitHub; the Container images section is
+  hidden when the repo publishes none (`GET /api/github/images` answers 200
+  with an empty list on a ghcr 404/NAME_UNKNOWN instead of a 502), Releases
+  (`GET /api/github/releases`) lists published releases newest first, and each
+  workflow run row puts a small icon "view run" link directly to the right of
+  its status badge (the badge itself links to the run too). Project settings
+  save the text fields (name/instructions)
   through a scoped Save button under them, while each toggle saves immediately.
   Memories are edited in a full-screen `Dialog` with a tags field.
 - GitHub OAuth scopes are user-selectable: the Settings GitHub section's

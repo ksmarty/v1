@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -97,6 +98,67 @@ func (s *Server) handleGitHubWorkflows(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// handleGitHubReleases lists the recent published releases of a repo (newest
+// first), for the Releases section of the GitHub tab. Works for public repos;
+// private repos need a configured token. Drafts are dropped.
+func (s *Server) handleGitHubReleases(w http.ResponseWriter, r *http.Request) {
+	c := s.githubActionsClient(s.currentUser(r).ID)
+	owner, repo := githubOwnerRepo(r.URL.Query().Get("repo"))
+	if owner == "" || repo == "" {
+		writeError(w, http.StatusBadRequest, "missing or invalid repo (expected owner/name)")
+		return
+	}
+	u := "https://api.github.com/repos/" + url.PathEscape(owner) + "/" + url.PathEscape(repo) + "/releases?per_page=10"
+	status, body, err := c.Request(r.Context(), "GET", u, nil)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	if status >= 400 {
+		writeError(w, status, "GitHub API "+strconv.Itoa(status)+" for "+owner+"/"+repo+": "+ghErrBody(body))
+		return
+	}
+	var resp []struct {
+		ID          int64  `json:"id"`
+		TagName     string `json:"tag_name"`
+		Name        string `json:"name"`
+		HTMLURL     string `json:"html_url"`
+		PublishedAt string `json:"published_at"`
+		CreatedAt   string `json:"created_at"`
+		Draft       bool   `json:"draft"`
+		Prerelease  bool   `json:"prerelease"`
+	}
+	if err := json.Unmarshal(body, &resp); err != nil {
+		writeError(w, http.StatusInternalServerError, "bad response: "+err.Error())
+		return
+	}
+	releases := make([]map[string]any, 0, len(resp))
+	for _, rel := range resp {
+		if rel.Draft {
+			continue
+		}
+		releases = append(releases, map[string]any{
+			"id":          rel.ID,
+			"tagName":     rel.TagName,
+			"name":        rel.Name,
+			"htmlUrl":     rel.HTMLURL,
+			"publishedAt": rel.PublishedAt,
+			"createdAt":   rel.CreatedAt,
+			"prerelease":  rel.Prerelease,
+		})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"owner":    owner,
+		"repo":     repo,
+		"releases": releases,
+	})
+}
+
+// errRegistryImageNotFound marks a tag list for an image the registry does not
+// publish (HTTP 404 / NAME_UNKNOWN): not an error the UI should show, just a
+// repo without container images.
+var errRegistryImageNotFound = errors.New("image not published")
+
 // handleGitHubImages lists the container image published for a single repo
 // (owner/name) on ghcr.io, with its most recent tag versions. Tags come from
 // the Docker Registry HTTP API v2 (ghcr.io/v2/<owner>/<name>/tags/list),
@@ -114,6 +176,16 @@ func (s *Server) handleGitHubImages(w http.ResponseWriter, r *http.Request) {
 	imageName := strings.ToLower(repo)
 	list, err := registryTags(r.Context(), "https://ghcr.io", owner+"/"+imageName, s.githubToken(s.currentUser(r).ID))
 	if err != nil {
+		// A repo that never published a container image is the common case, not
+		// a failure: ghcr.io answers 404 (NAME_UNKNOWN). Report an empty list so
+		// the tab can simply hide the section instead of surfacing a 502.
+		if errors.Is(err, errRegistryImageNotFound) || strings.Contains(err.Error(), "NAME_UNKNOWN") || strings.Contains(err.Error(), "DENIED") {
+			writeJSON(w, http.StatusOK, map[string]any{
+				"owner": owner, "repo": repo, "count": 0, "limit": maxRegistryTags,
+				"totalTags": 0, "images": []map[string]any{},
+			})
+			return
+		}
 		writeError(w, http.StatusBadGateway, "ghcr.io "+err.Error())
 		return
 	}
@@ -249,6 +321,9 @@ func registryTagsPage(ctx context.Context, pageURL, bearer, registry, token stri
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		b, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+		if resp.StatusCode == http.StatusNotFound {
+			return nil, "", bearer, fmt.Errorf("%w (HTTP %d): %s", errRegistryImageNotFound, resp.StatusCode, strings.TrimSpace(string(b)))
+		}
 		return nil, "", bearer, fmt.Errorf("tags list (HTTP %d): %s", resp.StatusCode, strings.TrimSpace(string(b)))
 	}
 	var body struct {
@@ -319,7 +394,16 @@ func fetchRegistryToken(ctx context.Context, registry, challenge, token string) 
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		b, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-		return "", fmt.Errorf("token endpoint (HTTP %d): %s", resp.StatusCode, strings.TrimSpace(string(b)))
+		msg := strings.TrimSpace(string(b))
+		// ghcr.io answers a package that was never published with 403 DENIED
+		// (or 404 NAME_UNKNOWN), not a real failure — same as an empty image
+		// list, which the tab hides.
+		if resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusNotFound {
+			if strings.Contains(msg, "DENIED") || strings.Contains(msg, "NAME_UNKNOWN") {
+				return "", fmt.Errorf("%w (HTTP %d): %s", errRegistryImageNotFound, resp.StatusCode, msg)
+			}
+		}
+		return "", fmt.Errorf("token endpoint (HTTP %d): %s", resp.StatusCode, msg)
 	}
 	var body struct {
 		Token string `json:"token"`

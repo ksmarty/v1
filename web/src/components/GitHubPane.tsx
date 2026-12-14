@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { api } from '../api';
-import type { GitHubContainerImage, GitHubWorkflowRun } from '../types';
+import type { GitHubContainerImage, GitHubRelease, GitHubWorkflowRun } from '../types';
 import { errMsg } from '../utils';
 import { Button, ErrorBox, Input, Spinner } from './ui';
-import { IconCheck, IconGitHub, IconRefresh } from './icons';
+import { IconExternalLink, IconGitHub, IconRefresh } from './icons';
 
 // One entry per owner/name, kept for the life of the page. The pane is
 // remounted every time you switch back to this tab, and re-querying GitHub and
@@ -14,14 +14,16 @@ const repoCache = new Map<
   {
     workflows: GitHubWorkflowRun[];
     images: GitHubContainerImage[];
+    releases: GitHubRelease[];
     totalTags: number;
     error: string | null;
   }
 >();
 
-// GitHub Actions runs + published container-image repos for any public repo
-// (private repos need a token configured in Settings). The repo is prefilled
-// from the linked project repo, but can point at any GitHub repository.
+// GitHub Actions runs, releases and published container-image repos for any
+// public repo (private repos need a token configured in Settings). The repo is
+// prefilled from the linked project repo, but can point at any GitHub
+// repository.
 export default function GitHubPane({ repoUrl }: { repoUrl?: string }) {
   const suggested = useMemo(() => {
     const s = (repoUrl ?? '').trim();
@@ -32,8 +34,10 @@ export default function GitHubPane({ repoUrl }: { repoUrl?: string }) {
 
   const [query, setQuery] = useState(suggested);
   const [owner, setOwner] = useState(suggested.split('/')[0] ?? '');
+  const [repo, setRepo] = useState(suggested);
   const [workflows, setWorkflows] = useState<GitHubWorkflowRun[] | null>(null);
   const [images, setImages] = useState<GitHubContainerImage[] | null>(null);
+  const [releases, setReleases] = useState<GitHubRelease[] | null>(null);
   const [totalTags, setTotalTags] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
@@ -49,8 +53,10 @@ export default function GitHubPane({ repoUrl }: { repoUrl?: string }) {
         // instead of loading it again.
         const hit = repoCache.get(suggested);
         if (hit) {
+          setRepo(suggested);
           setWorkflows(hit.workflows);
           setImages(hit.images);
+          setReleases(hit.releases);
           setTotalTags(hit.totalTags);
           setError(hit.error);
         } else {
@@ -70,25 +76,37 @@ export default function GitHubPane({ repoUrl }: { repoUrl?: string }) {
     const parts = repo.split('/');
     const own = parts[0] ?? '';
     setOwner(own);
+    setRepo(repo);
     setWorkflows(null);
     setImages(null);
+    setReleases(null);
     setTotalTags(0);
     try {
-      const [w, im] = await Promise.allSettled([
+      const [w, im, rel] = await Promise.allSettled([
         api.githubWorkflows(repo),
         api.githubImages(repo),
+        api.githubReleases(repo),
       ]);
       const wf = w.status === 'fulfilled' ? w.value.workflows : [];
       const imgs = im.status === 'fulfilled' ? im.value.images : [];
+      const rels = rel.status === 'fulfilled' ? rel.value.releases : [];
       const tagTotal = im.status === 'fulfilled' ? (im.value.totalTags ?? 0) : 0;
       const e1 = w.status === 'rejected' ? errMsg(w.reason) : null;
       const e2 = im.status === 'rejected' ? errMsg(im.reason) : null;
-      const merged = [e1, e2].filter(Boolean).join(' · ') || null;
+      const e3 = rel.status === 'rejected' ? errMsg(rel.reason) : null;
+      const merged = [e1, e2, e3].filter(Boolean).join(' · ') || null;
       setWorkflows(wf);
       setImages(imgs);
+      setReleases(rels);
       setTotalTags(tagTotal);
       if (merged) setError(merged);
-      repoCache.set(repo, { workflows: wf, images: imgs, totalTags: tagTotal, error: merged });
+      repoCache.set(repo, {
+        workflows: wf,
+        images: imgs,
+        releases: rels,
+        totalTags: tagTotal,
+        error: merged,
+      });
     } catch (err) {
       setError(errMsg(err));
     } finally {
@@ -101,7 +119,7 @@ export default function GitHubPane({ repoUrl }: { repoUrl?: string }) {
     void loadRepo(query.trim());
   };
 
-  const badge = (s: string, c: string | null) => {
+  const badge = (s: string, c: string | null, url?: string) => {
     let color = 'bg-accent/15 text-accent';
     let label = s;
     if (s === 'completed') {
@@ -111,10 +129,24 @@ export default function GitHubPane({ repoUrl }: { repoUrl?: string }) {
       color = 'bg-amber-500/15 text-amber-300';
       label = 'running';
     }
-    return (
-      <span className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-medium ${color}`}>{label}</span>
-    );
+    const cls = `shrink-0 rounded-full px-2 py-0.5 text-[10px] font-medium ${color}`;
+    if (url) {
+      return (
+        <a
+          href={url}
+          target="_blank"
+          rel="noreferrer"
+          title="View run"
+          className={`${cls} transition-opacity hover:opacity-80`}
+        >
+          {label}
+        </a>
+      );
+    }
+    return <span className={cls}>{label}</span>;
   };
+
+  const repoHref = repo.includes('/') ? `https://github.com/${repo}` : '';
 
   return (
     <div className="flex h-full min-h-0 flex-col overflow-y-auto v1-no-scrollbar">
@@ -130,24 +162,28 @@ export default function GitHubPane({ repoUrl }: { repoUrl?: string }) {
             {loading ? <Spinner /> : <IconGitHub className="h-4 w-4" />}
             <span>Load</span>
           </Button>
+          {repoHref && (
+            <a
+              href={repoHref}
+              target="_blank"
+              rel="noreferrer"
+              title="Open on GitHub"
+              aria-label="Open repository on GitHub"
+              className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-md border border-border-strong text-dim transition-colors hover:bg-border hover:text-text"
+            >
+              <IconExternalLink className="h-4 w-4" />
+            </a>
+          )}
         </form>
-        <p className="mt-2 text-xs text-subtle">
-          Actions runs and published <span className="font-mono">ghcr.io</span> images for any public
-          GitHub repo. Private repos require a GitHub token in Settings.
-        </p>
       </div>
 
       {error && <div className="p-3"><ErrorBox message={error} /></div>}
 
-      <div className="p-3">
-        <h3 className="mb-2 flex items-center gap-2 text-xs font-semibold uppercase tracking-wide text-dim">
-          <IconCheck className="h-3.5 w-3.5" /> Container images · <span className="font-mono">{owner || '—'}</span>
-        </h3>
-        {images === null ? (
-          <p className="text-sm text-subtle">Load a repo to see its published images.</p>
-        ) : images.length === 0 ? (
-          <p className="text-sm text-subtle">No container images published for {owner}.</p>
-        ) : (
+      {images !== null && images.length > 0 && (
+        <div className="p-3">
+          <h3 className="mb-2 flex items-center gap-2 text-xs font-semibold uppercase tracking-wide text-dim">
+            <IconGitHub className="h-3.5 w-3.5" /> Container images · <span className="font-mono">{owner || '—'}</span>
+          </h3>
           <ul className="space-y-1.5">
             {images.map((img) => (
               <li key={img.full} className="rounded-md border border-border bg-surface/50 p-2 text-sm">
@@ -184,8 +220,52 @@ export default function GitHubPane({ repoUrl }: { repoUrl?: string }) {
               </li>
             ))}
           </ul>
-        )}
-      </div>
+        </div>
+      )}
+
+      {releases !== null && releases.length > 0 && (
+        <div className="p-3 pt-0">
+          <h3 className="mb-2 flex items-center gap-2 text-xs font-semibold uppercase tracking-wide text-dim">
+            <IconGitHub className="h-3.5 w-3.5" /> Releases
+          </h3>
+          <ul className="space-y-1.5">
+            {releases.slice(0, 10).map((rel) => (
+              <li key={rel.id} className="rounded-md border border-border bg-surface/50 p-2 text-sm">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="truncate font-medium text-text">
+                    {rel.name || rel.tagName}
+                  </span>
+                  <div className="flex shrink-0 items-center gap-1">
+                    {rel.prerelease && (
+                      <span className="shrink-0 rounded-full bg-amber-500/15 px-2 py-0.5 text-[10px] font-medium text-amber-300">
+                        pre-release
+                      </span>
+                    )}
+                    {rel.htmlUrl && (
+                      <a
+                        href={rel.htmlUrl}
+                        target="_blank"
+                        rel="noreferrer"
+                        title="View release"
+                        aria-label="View release"
+                        className="inline-flex h-6 w-6 items-center justify-center rounded-md border border-border text-dim transition-colors hover:bg-border hover:text-text"
+                      >
+                        <IconExternalLink className="h-3 w-3" />
+                      </a>
+                    )}
+                  </div>
+                </div>
+                <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-dim">
+                  {rel.tagName && <span className="font-mono">{rel.tagName}</span>}
+                  {(rel.publishedAt || rel.createdAt) && (
+                    <span>{new Date(rel.publishedAt || rel.createdAt).toLocaleString()}</span>
+                  )}
+                </div>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
 
       <div className="p-3 pt-0">
         <h3 className="mb-2 flex items-center gap-2 text-xs font-semibold uppercase tracking-wide text-dim">
@@ -206,22 +286,26 @@ export default function GitHubPane({ repoUrl }: { repoUrl?: string }) {
                   <span className="truncate font-medium text-text">
                     {w.display_title || w.name || `run #${w.id}`}
                   </span>
-                  {badge(w.status, w.conclusion)}
+                  <div className="flex shrink-0 items-center gap-1">
+                    {badge(w.status, w.conclusion, w.html_url)}
+                    {w.html_url && (
+                      <a
+                        href={w.html_url}
+                        target="_blank"
+                        rel="noreferrer"
+                        title="View run"
+                        aria-label="View run"
+                        className="inline-flex h-6 w-6 items-center justify-center rounded-md border border-border text-dim transition-colors hover:bg-border hover:text-text"
+                      >
+                        <IconExternalLink className="h-3 w-3" />
+                      </a>
+                    )}
+                  </div>
                 </div>
                 <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-dim">
                   <span className="font-mono">{w.head_branch || '—'}</span>
                   <span className="font-mono">{w.event}</span>
                   <span>{new Date(w.created_at).toLocaleString()}</span>
-                  {w.html_url && (
-                    <a
-                      href={w.html_url}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="text-accent hover:underline"
-                    >
-                      view run
-                    </a>
-                  )}
                 </div>
               </li>
             ))}

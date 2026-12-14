@@ -320,6 +320,9 @@ CREATE TABLE pending_asks_v2 (
 	if err := scrubStoredMessages(db); err != nil {
 		return err
 	}
+	if err := dropStaleFrameErrors(db); err != nil {
+		return err
+	}
 	if err := migrateAddColumns(db, "projects", map[string]string{
 		"preview_disabled": "ALTER TABLE projects ADD COLUMN preview_disabled INTEGER NOT NULL DEFAULT 0",
 		// DEFAULT 1 grandfathers projects created before the toggle existed: the
@@ -408,6 +411,19 @@ func scrubStoredMessages(db *sql.DB) error {
 		}
 	}
 	return nil
+}
+
+// dropStaleFrameErrors removes the error rows the pi-durable bridge used to
+// persist when a JSON-RPC frame outgrew its cap (`harness: incoming message
+// exceeds N bytes`). That was a transport failure of a fixed bug — the bridge
+// now drains oversize frames and the watch snapshot no longer ships the whole
+// transcript — so the rows are dead noise sitting in every chat that ever
+// reattached to a long session. The match is a substring on purpose: some
+// callers wrapped the bridge error, and both forms are the same dead failure.
+// Idempotent.
+func dropStaleFrameErrors(db *sql.DB) error {
+	_, err := db.Exec(`DELETE FROM messages WHERE role = 'error' AND content LIKE '%incoming message exceeds %'`)
+	return err
 }
 
 // rebuildTableForSessions moves a pre-session table to the per-session shape

@@ -22,6 +22,7 @@ import type {
   GitInfo,
   GitHubWorkflows,
   GitHubImages,
+  GitHubReleases,
   InstalledExtension,
   InstalledSkill,
   MCPServer,
@@ -390,10 +391,19 @@ export const api = {
   getProject: (id: string) => request<Project>(`/api/projects/${id}`),
 
   // Named system prompts. The library is per user; a project can pick one,
-  // otherwise the account's active prompt runs.
-  getPrompts: () => request<{ prompts: SystemPrompt[]; activeId: string; effective: string }>('/api/prompts'),
-  savePrompts: (body: { prompts: SystemPrompt[]; activeId: string }) =>
-    put<{ prompts: SystemPrompt[]; activeId: string }>('/api/prompts', body),
+  // otherwise the account's active prompt runs. `fallback` is the user's edit of
+  // the default prompt ("" means untouched — `default` is what a reset returns
+  // to).
+  getPrompts: () =>
+    request<{
+      prompts: SystemPrompt[];
+      activeId: string;
+      fallback: string;
+      default: string;
+      effective: string;
+    }>('/api/prompts'),
+  savePrompts: (body: { prompts: SystemPrompt[]; activeId: string; fallback?: string }) =>
+    put<{ prompts: SystemPrompt[]; activeId: string; fallback: string }>('/api/prompts', body),
   updateProject: (id: string, body: { name?: string; previewCommand?: string; instructions?: string; promptId?: string; autoPush?: boolean; previewDisabled?: boolean; vercelEnabled?: boolean; vercelMode?: 'auto' | 'on' | 'off'; githubTab?: 'auto' | 'on' | 'off'; ephemeral?: boolean }) =>
     patch<Project>(`/api/projects/${id}`, body),
   deleteProject: (id: string) => request<void>(`/api/projects/${id}`, { method: 'DELETE' }),
@@ -622,6 +632,8 @@ export const api = {
     request<GitHubWorkflows>(`/api/github/workflows?repo=${encodeURIComponent(repo)}`),
   githubImages: (repo: string) =>
     request<GitHubImages>(`/api/github/images?repo=${encodeURIComponent(repo)}`),
+  githubReleases: (repo: string) =>
+    request<GitHubReleases>(`/api/github/releases?repo=${encodeURIComponent(repo)}`),
   githubCreate: (id: string, name: string, isPrivate: boolean) =>
     post<void>(`/api/projects/${id}/github/create`, { name, private: isPrivate }),
   githubLink: (id: string, repoUrl: string) =>

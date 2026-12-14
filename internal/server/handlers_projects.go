@@ -637,6 +637,74 @@ func (s *Server) handleReadFile(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"content": string(data)})
 }
 
+// rawImageTypes is the whitelist of extensions the raw file endpoint serves.
+// It exists so markdown previews can embed workspace assets (a README with
+// ./docs/shot.png) without turning the API into a same-origin file host: an
+// HTML or JS file served here would run with the SPA's session and could call
+// the API as the user.
+var rawImageTypes = map[string]string{
+	".png":  "image/png",
+	".jpg":  "image/jpeg",
+	".jpeg": "image/jpeg",
+	".gif":  "image/gif",
+	".webp": "image/webp",
+	".avif": "image/avif",
+	".bmp":  "image/bmp",
+	".ico":  "image/x-icon",
+	".svg":  "image/svg+xml",
+}
+
+// handleRawFile serves a project image file with its content type, for
+// relative image paths in the markdown preview. Path traversal is refused the
+// same way as the text reader, the type is fixed by the extension whitelist
+// (never sniffed), and a sandboxing CSP keeps an SVG from running script if it
+// is opened directly.
+func (s *Server) handleRawFile(w http.ResponseWriter, r *http.Request) {
+	p := s.projectOr404(w, r)
+	if p == nil {
+		return
+	}
+	rel := r.URL.Query().Get("path")
+	full, err := safeJoin(p.Path, rel)
+	if errors.Is(err, errPathTraversal) {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	ctype, ok := rawImageTypes[strings.ToLower(filepath.Ext(full))]
+	if !ok {
+		writeError(w, http.StatusUnsupportedMediaType, "not an image")
+		return
+	}
+	info, err := os.Stat(full)
+	if err != nil {
+		writeError(w, http.StatusNotFound, "file not found")
+		return
+	}
+	if info.IsDir() {
+		writeError(w, http.StatusBadRequest, "path is a directory")
+		return
+	}
+	if info.Size() > 32<<20 {
+		writeError(w, http.StatusBadRequest, "file too large (>32MB)")
+		return
+	}
+	data, err := os.ReadFile(full)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	w.Header().Set("Content-Type", ctype)
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; sandbox")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(data)
+}
+
 func (s *Server) handleWriteFile(w http.ResponseWriter, r *http.Request) {
 	p := s.projectOr404(w, r)
 	if p == nil {

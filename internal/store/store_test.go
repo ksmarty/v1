@@ -3,6 +3,7 @@ package store
 import (
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 )
@@ -860,6 +861,49 @@ func TestListMessagesPagePagination(t *testing.T) {
 	for i := 1; i < len(seen); i++ {
 		if seen[i] <= seen[i-1] {
 			t.Fatalf("walked ids not strictly ascending at %d: %v", i, seen[maxInt(0, i-3):i+1])
+		}
+	}
+}
+
+// The bridge used to persist `harness: incoming message exceeds N bytes` error
+// rows for a bug that is fixed, leaving dead failures in old chats. Opening the
+// store drops them, and leaves every other failure alone.
+func TestDropStaleFrameErrors(t *testing.T) {
+	dir := t.TempDir()
+	s, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := &Project{ID: NewID(), Name: "t", Path: t.TempDir()}
+	if err := s.CreateProject(p); err != nil {
+		t.Fatal(err)
+	}
+	sid, err := s.EnsureDefaultSession(p.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = s.AddUserMessage(p.ID, sid.ID, "hi", "", "")
+	_, _ = s.AddMessage(p.ID, sid.ID, "error", "harness: incoming message exceeds 33554432 bytes", "", "", "", "", "")
+	_, _ = s.AddMessage(p.ID, sid.ID, "error", "turn failed: harness: incoming message exceeds 33554432 bytes", "", "", "", "", "")
+	_, _ = s.AddMessage(p.ID, sid.ID, "error", "provider rate limited", "", "", "", "", "")
+	_, _ = s.AddMessage(p.ID, sid.ID, "assistant", "text mentions harness: incoming message exceeds", "", "", "", "", "")
+	s.Close()
+
+	s, err = Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	msgs, err := s.ListMessages(p.ID, sid.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(msgs) != 3 {
+		t.Fatalf("got %d messages, want 3 (only the frame-cap error rows are dropped): %+v", len(msgs), msgs)
+	}
+	for _, m := range msgs {
+		if m.Role == "error" && strings.Contains(m.Content, "incoming message exceeds") {
+			t.Fatalf("stale frame error survived: %+v", m)
 		}
 	}
 }

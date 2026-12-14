@@ -39,6 +39,42 @@ function toNode(entry: FileEntry): TreeNode {
   return { entry, children: null, expanded: false, loading: false };
 }
 
+// Resolves an image path embedded in a markdown file to the project's raw-file
+// endpoint, so a README can show ./docs/shot.png. Relative paths are resolved
+// against the markdown file's own directory; a leading / is project-root
+// relative. Returns null for anything the renderer should handle itself
+// (http(s), data:) or that cannot be an image.
+const RELATIVE_IMAGE_RE = /\.(?:png|jpe?g|gif|webp|avif|bmp|ico|svg)$/i;
+function resolveRelativeImage(projectId: string, mdPath: string, src: string): string | null {
+  if (!src || /^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(src)) return null;
+  const bare = src.split(/[?#]/)[0];
+  let rel = bare;
+  try {
+    rel = decodeURIComponent(bare);
+  } catch {
+    // keep the undecoded form
+  }
+  if (rel.startsWith('/')) {
+    rel = rel.replace(/^\/+/, '');
+  } else {
+    const slash = mdPath.lastIndexOf('/');
+    if (slash >= 0) rel = `${mdPath.slice(0, slash)}/${rel}`;
+  }
+  const parts: string[] = [];
+  for (const seg of rel.split('/')) {
+    if (!seg || seg === '.') continue;
+    if (seg === '..') {
+      if (parts.length === 0) return null;
+      parts.pop();
+      continue;
+    }
+    parts.push(seg);
+  }
+  const path = parts.join('/');
+  if (!RELATIVE_IMAGE_RE.test(path)) return null;
+  return `/api/projects/${encodeURIComponent(projectId)}/raw?path=${encodeURIComponent(path)}`;
+}
+
 function updateTree(
   nodes: TreeNode[],
   path: string,
@@ -137,6 +173,10 @@ export default function FilesPane({ projectId }: { projectId: string }) {
 
   const dirty = content !== savedContent;
   const isMarkdown = !!selected && /\.(md|markdown|mdx)$/i.test(selected.path);
+  const resolveImage = useCallback(
+    (src: string) => (selected ? resolveRelativeImage(projectId, selected.path, src) : null),
+    [projectId, selected],
+  );
 
   // VSCode-style file search over the whole project (recursive listing,
   // fetched on first use and refreshed whenever the tree reloads).
@@ -438,7 +478,7 @@ export default function FilesPane({ projectId }: { projectId: string }) {
         ) : isMarkdown && preview ? (
           <div className="h-full overflow-y-auto overscroll-contain">
             <div className="mx-auto max-w-3xl px-5 py-5">
-              <Markdown text={content} />
+              <Markdown text={content} resolveImage={resolveImage} />
             </div>
           </div>
         ) : (

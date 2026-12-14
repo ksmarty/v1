@@ -68,6 +68,7 @@ import {
   IconExternalLink,
   IconEye,
   IconEyeOff,
+  IconFile,
   IconFolder,
   IconGitBranch,
   IconGitHub,
@@ -83,6 +84,7 @@ import {
   IconModel,
   IconPencil,
   IconSettings,
+  IconStar,
   IconTerminal,
   IconTrash,
   IconUsers,
@@ -2090,18 +2092,23 @@ export default function Settings() {
   }, [dtSaved]);
   const [dtError, setDtError] = useState<string | null>(null);
 
-  // Editable system prompt — pre-filled with the effective prompt (server GET
-  // returns the override, else the built-in base).
-  const [sysPrompt, setSysPrompt] = useState('');
-  // The named prompt library: several prompts per account, one active, and a
-  // project can point at any of them (Project settings → System prompt).
+  // The named prompt library, one active prompt, and the fallback (the default
+  // prompt) that applies when no named prompt is marked default. The default is
+  // edited from the same list as any named prompt.
   const [prompts, setPrompts] = useState<SystemPrompt[]>([]);
   const [activePromptId, setActivePromptId] = useState('');
+  // The user's edit of the fallback; '' means untouched (reset to the base).
+  const [promptFallback, setPromptFallback] = useState('');
+  // The text a reset of the fallback returns to (the built-in base, or the
+  // V1_SYSTEM_PROMPT env override).
+  const [defaultPrompt, setDefaultPrompt] = useState('');
   const [promptsLoaded, setPromptsLoaded] = useState(false);
-  const [sysLoading, setSysLoading] = useState(true);
-  const [sysSaving, setSysSaving] = useState(false);
-  const [sysSaved, setSysSaved] = useState(false);
-  const [sysError, setSysError] = useState<string | null>(null);
+  const [promptsSaving, setPromptsSaving] = useState(false);
+  const [promptsError, setPromptsError] = useState<string | null>(null);
+  // Which prompt the editor modal is open for: 'default', 'new', or an index.
+  const [promptEditing, setPromptEditing] = useState<'default' | 'new' | number | null>(null);
+  const [promptDraftName, setPromptDraftName] = useState('');
+  const [promptDraftContent, setPromptDraftContent] = useState('');
 
   // Default model for new sessions (auto-populated from the first provider).
   const [defaultModel, setDefaultModel] = useState('');
@@ -2251,6 +2258,8 @@ export default function Settings() {
       .then((lib) => {
         setPrompts(lib.prompts ?? []);
         setActivePromptId(lib.activeId ?? '');
+        setPromptFallback(lib.fallback ?? '');
+        setDefaultPrompt(lib.default ?? '');
         setPromptsLoaded(true);
       })
       .catch(() => setPromptsLoaded(true));
@@ -2272,15 +2281,9 @@ export default function Settings() {
         setProviders(s.llm.providers ?? []);
         setCurrency(s.llm?.currency ?? 'USD');
         setDefThinking(s.defaultThinking ?? '');
-        // The GET value is the effective prompt (override, or the built-in
-        // base), so the editor starts pre-filled with what the agent runs.
-        setSysPrompt(s.systemPrompt ?? '');
-        setPromptsLoaded(true);
-        setSysLoading(false);
       })
       .catch((e) => {
         setLoadError(errMsg(e));
-        setSysLoading(false);
       });
   };
 
@@ -2627,63 +2630,119 @@ export default function Settings() {
     }
   };
 
-  const saveSystemPrompt = async (e: FormEvent) => {
-    e.preventDefault();
-    setSysSaving(true);
-    setSysSaved(false);
-    setSysError(null);
+  // Prompts save on their own: configuration, not a code change. The library is
+  // replaced wholesale on the server, so every write sends the whole list plus
+  // the active choice (and the fallback when it changed).
+  const persistPrompts = async (next: {
+    prompts: SystemPrompt[];
+    activeId: string;
+    fallback?: string;
+  }): Promise<boolean> => {
+    setPromptsSaving(true);
+    setPromptsError(null);
     try {
-      await api.updateSettings({ systemPrompt: sysPrompt.trim() });
-      setSysSaved(true);
-      setSettings((prev) => (prev ? { ...prev, systemPrompt: sysPrompt.trim() } : prev));
-    } catch (err) {
-      setSysError(errMsg(err));
-    } finally {
-      setSysSaving(false);
-    }
-  };
-
-  // The library saves on its own: it is configuration, not a prompt override
-  // that takes effect for every chat.
-  const savePrompts = async (e: FormEvent) => {
-    e.preventDefault();
-    setSysSaving(true);
-    setSysSaved(false);
-    setSysError(null);
-    try {
-      const saved = await api.savePrompts({ prompts, activeId: activePromptId });
+      const saved = await api.savePrompts({
+        prompts: next.prompts,
+        activeId: next.activeId,
+        ...(next.fallback !== undefined ? { fallback: next.fallback } : {}),
+      });
       setPrompts(saved.prompts ?? []);
       setActivePromptId(saved.activeId ?? '');
-      setSysSaved(true);
+      setPromptFallback(saved.fallback ?? '');
+      return true;
     } catch (err) {
-      setSysError(errMsg(err));
+      setPromptsError(errMsg(err));
+      return false;
     } finally {
-      setSysSaving(false);
+      setPromptsSaving(false);
     }
   };
 
-  const addPrompt = () => {
-    const n = prompts.length + 1;
-    setPrompts([
-      ...prompts,
-      { id: '', name: `Prompt ${n}`, content: '' },
-    ]);
-    setSysSaved(false);
+  const openPromptEditor = (which: 'default' | 'new' | number) => {
+    setPromptsError(null);
+    if (which === 'default') {
+      setPromptDraftContent(promptFallback.trim() !== '' ? promptFallback : defaultPrompt);
+      setPromptDraftName('');
+    } else if (which === 'new') {
+      setPromptDraftName(`Prompt ${prompts.length + 1}`);
+      setPromptDraftContent('');
+    } else {
+      const p = prompts[which];
+      if (!p) return;
+      setPromptDraftName(p.name);
+      setPromptDraftContent(p.content);
+    }
+    setPromptEditing(which);
   };
 
-  const updatePrompt = (index: number, patch: Partial<SystemPrompt>) => {
-    setPrompts(prompts.map((p, i) => (i === index ? { ...p, ...patch } : p)));
-    setSysSaved(false);
+  const savePromptModal = async (e: FormEvent) => {
+    e.preventDefault();
+    if (promptEditing === null || !promptCanSave) return;
+    if (promptEditing === 'default') {
+      // Saving the exact default text is the same as a reset, so store '' and
+      // keep the account row clean.
+      const nextFallback =
+        promptDraftContent.trim() === defaultPrompt.trim() ? '' : promptDraftContent;
+      if (await persistPrompts({ prompts, activeId: activePromptId, fallback: nextFallback })) {
+        toast('Saved');
+        setPromptEditing(null);
+      }
+      return;
+    }
+    if (promptEditing === 'new') {
+      const next = [...prompts, { id: '', name: promptDraftName.trim(), content: promptDraftContent }];
+      if (await persistPrompts({ prompts: next, activeId: activePromptId })) {
+        toast('Saved');
+        setPromptEditing(null);
+      }
+      return;
+    }
+    const next = prompts.map((p, i) =>
+      i === promptEditing
+        ? { ...p, name: promptDraftName.trim(), content: promptDraftContent }
+        : p,
+    );
+    if (await persistPrompts({ prompts: next, activeId: activePromptId })) {
+      toast('Saved');
+      setPromptEditing(null);
+    }
+  };
+
+  const resetDefaultPrompt = async () => {
+    if (await persistPrompts({ prompts, activeId: activePromptId, fallback: '' })) {
+      toast('Prompt reset to default');
+      setPromptEditing(null);
+    }
   };
 
   const removePrompt = (index: number) => {
     const removed = prompts[index];
     const next = prompts.filter((_, i) => i !== index);
-    setPrompts(next);
     // The account default follows the removal instead of dangling.
-    if (removed && activePromptId === removed.id) setActivePromptId('');
-    setSysSaved(false);
+    const nextActive = removed && activePromptId === removed.id ? '' : activePromptId;
+    void persistPrompts({ prompts: next, activeId: nextActive });
   };
+
+  const toggleDefaultPrompt = (id: string) => {
+    void persistPrompts({ prompts, activeId: activePromptId === id ? '' : id });
+  };
+
+  const promptCanSave =
+    promptEditing === 'default'
+      ? promptDraftContent.trim() !== ''
+      : promptEditing === 'new'
+        ? promptDraftName.trim() !== '' && promptDraftContent.trim() !== ''
+        : promptEditing !== null && promptDraftName.trim() !== '';
+
+  const promptDirty =
+    promptEditing === 'default'
+      ? promptDraftContent.trim() !== (promptFallback.trim() !== '' ? promptFallback : defaultPrompt).trim()
+      : promptEditing === 'new'
+        ? promptDraftName.trim() !== '' || promptDraftContent.trim() !== ''
+        : promptEditing !== null
+          ? promptDraftName.trim() !== (prompts[promptEditing]?.name ?? '') ||
+            promptDraftContent !== (prompts[promptEditing]?.content ?? '')
+          : false;
 
   const saveDefaultThinking = async (value: string) => {
     setDtSaving(true);
@@ -3136,105 +3195,168 @@ export default function Settings() {
         <Section
           id="sec-system-prompt"
           title="System prompts"
-          description="Named prompts you can run instead of the built-in base. The default applies to every chat; a project can pick its own in Project settings."
+          description="Named prompts you can run instead of the built-in base. The default prompt applies to every chat; a project can pick its own in Project settings."
         >
-          <form onSubmit={(e) => void savePrompts(e)} className="flex flex-col gap-3">
-            {sysLoading && !promptsLoaded && <p className="text-xs text-subtle">Loading…</p>}
-            {promptsLoaded && prompts.length === 0 && (
-              <p className="text-xs text-subtle">
-                No saved prompts yet — chats run the built-in prompt, plus whatever
-                a project adds as custom instructions
-                {settings?.systemPrompt ? ' and your saved custom prompt' : ''}.
-              </p>
-            )}
-            {prompts.map((prompt, i) => (
-              <div key={`${prompt.id || 'new'}-${i}`} className="rounded-lg border border-border bg-surface p-3">
-                <div className="flex items-center gap-2">
-                  <input
-                    value={prompt.name}
-                    onChange={(e) => updatePrompt(i, { name: e.target.value })}
-                    placeholder="Prompt name"
-                    autoComplete="off"
-                    className="min-w-0 flex-1 rounded-md border border-border-strong bg-canvas px-2 py-1 text-sm text-text outline-none focus:border-subtle"
-                  />
-                  <label className="flex shrink-0 items-center gap-1.5 text-xs text-dim">
-                    <input
-                      type="radio"
-                      name="active-prompt"
-                      checked={activePromptId === prompt.id && prompt.id !== ''}
-                      onChange={() => setActivePromptId(prompt.id)}
-                      disabled={prompt.id === ''}
-                      className="accent-current"
-                    />
-                    Default
-                  </label>
+          {!promptsLoaded ? (
+            <p className="text-xs text-subtle">Loading…</p>
+          ) : (
+            <ul className="flex flex-col gap-1.5">
+              <li className="flex items-center gap-3 rounded-lg border border-border bg-surface px-3 py-2">
+                <IconChat className="h-4 w-4 shrink-0 text-dim" />
+                <div className="min-w-0 flex-1">
+                  <div className="flex min-w-0 items-center gap-2">
+                    <span className="truncate text-sm font-medium text-text">Default prompt</span>
+                    <span className="shrink-0 rounded-full bg-accent/15 px-2 py-0.5 text-[10px] font-medium text-accent">
+                      fallback
+                    </span>
+                    {activePromptId === '' && (
+                      <span className="shrink-0 rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] font-medium text-emerald-300">
+                        active
+                      </span>
+                    )}
+                  </div>
+                  <p className="truncate text-xs text-subtle">
+                    {promptFallback.trim() !== ''
+                      ? 'Edited from the built-in base'
+                      : 'Built-in base prompt'}
+                    {activePromptId === '' ? ' — used when no other prompt is active.' : ''}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => openPromptEditor('default')}
+                  title="Edit default prompt"
+                  aria-label="Edit default prompt"
+                  className="shrink-0 rounded-md p-1.5 text-dim transition-colors hover:bg-border hover:text-text"
+                >
+                  <IconPencil className="h-3.5 w-3.5" />
+                </button>
+              </li>
+              {prompts.map((prompt, i) => (
+                <li
+                  key={prompt.id || `p${i}`}
+                  className="flex items-center gap-3 rounded-lg border border-border bg-surface px-3 py-2"
+                >
+                  <IconFile className="h-4 w-4 shrink-0 text-dim" />
+                  <div className="min-w-0 flex-1">
+                    <div className="flex min-w-0 items-center gap-2">
+                      <span className="truncate text-sm font-medium text-text">
+                        {prompt.name || 'Untitled'}
+                      </span>
+                      {activePromptId === prompt.id && prompt.id !== '' && (
+                        <span className="shrink-0 rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] font-medium text-emerald-300">
+                          active
+                        </span>
+                      )}
+                    </div>
+                    <p className="truncate text-xs text-subtle">
+                      {prompt.content.trim().split('\n')[0] || 'No content'}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => toggleDefaultPrompt(prompt.id)}
+                    disabled={prompt.id === ''}
+                    title={activePromptId === prompt.id ? 'Use the default prompt' : 'Set as the active prompt'}
+                    aria-label={activePromptId === prompt.id ? 'Use the default prompt' : 'Set as the active prompt'}
+                    className={`shrink-0 rounded-md p-1.5 transition-colors hover:bg-border ${
+                      activePromptId === prompt.id ? 'text-accent' : 'text-dim hover:text-text'
+                    }`}
+                  >
+                    <IconStar className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => openPromptEditor(i)}
+                    title="Edit prompt"
+                    aria-label="Edit prompt"
+                    className="shrink-0 rounded-md p-1.5 text-dim transition-colors hover:bg-border hover:text-text"
+                  >
+                    <IconPencil className="h-3.5 w-3.5" />
+                  </button>
                   <button
                     type="button"
                     onClick={() => removePrompt(i)}
-                    className="shrink-0 rounded-md px-2 py-1 text-xs text-dim transition-colors hover:bg-border hover:text-text"
+                    disabled={promptsSaving}
+                    title="Delete prompt"
+                    aria-label="Delete prompt"
+                    className="shrink-0 rounded-md p-1.5 text-dim transition-colors hover:bg-border hover:text-text disabled:opacity-40"
                   >
-                    Remove
+                    <IconTrash className="h-3.5 w-3.5" />
                   </button>
-                </div>
+                </li>
+              ))}
+            </ul>
+          )}
+          <div className="mt-3 flex flex-col gap-2">
+            <div>
+              <Button type="button" variant="outline" onClick={() => openPromptEditor('new')}>
+                <IconPlus className="h-4 w-4" /> Add prompt
+              </Button>
+            </div>
+            {promptsError && !(promptEditing !== null) && <ErrorBox message={promptsError} />}
+          </div>
+
+          <Dialog
+            open={promptEditing !== null}
+            onClose={() => setPromptEditing(null)}
+            title={
+              promptEditing === 'default'
+                ? 'Edit default prompt'
+                : promptEditing === 'new'
+                  ? 'New prompt'
+                  : 'Edit prompt'
+            }
+            wide
+          >
+            <form onSubmit={(e) => void savePromptModal(e)} className="flex flex-col gap-3">
+              {promptEditing === 'default' ? (
+                <p className="text-xs text-subtle">
+                  The fallback prompt. It runs when no prompt is marked active, and
+                  anything a project adds as custom instructions is appended to it.
+                  Reset restores the built-in base.
+                </p>
+              ) : (
+                <Field label="Name">
+                  <Input
+                    value={promptDraftName}
+                    onChange={(e) => setPromptDraftName(e.target.value)}
+                    placeholder="Prompt name"
+                    autoComplete="off"
+                  />
+                </Field>
+              )}
+              <Field label="Prompt">
                 <textarea
-                  value={prompt.content}
-                  onChange={(e) => updatePrompt(i, { content: e.target.value })}
-                  rows={6}
+                  value={promptDraftContent}
+                  onChange={(e) => setPromptDraftContent(e.target.value)}
+                  rows={16}
                   spellCheck={false}
                   placeholder="The full system prompt sent to the model for this choice."
-                  className="mt-2 w-full resize-y rounded-md border border-border-strong bg-canvas px-2 py-1.5 font-mono text-xs leading-relaxed text-text outline-none transition-colors focus:border-subtle"
+                  className="w-full resize-y rounded-lg border border-border-strong bg-canvas px-3 py-2 font-mono text-xs leading-relaxed text-text outline-none transition-colors focus:border-subtle"
                 />
-                <p className="mt-1 text-[11px] text-subtle">
-                  {prompt.id ? (
-                    <>
-                      id <code className="text-dim">{prompt.id}</code> — a project can
-                      pick this one and keep your default unchanged.
-                    </>
-                  ) : (
-                    'New prompts get an id when you save.'
-                  )}
-                </p>
-              </div>
-            ))}
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={addPrompt}
-                className="rounded-md border border-border-strong px-3 py-1.5 text-sm text-text transition-colors hover:bg-border"
-              >
-                Add prompt
-              </button>
-              {prompts.length > 0 && activePromptId === '' && (
-                <span className="text-[11px] text-subtle">
-                  No default selected — chats fall back to your custom prompt below.
-                </span>
-              )}
-            </div>
-            <SaveRow saving={sysSaving} saved={sysSaved} error={sysError} pulse={!sysSaved} />
-          </form>
-
-          <form onSubmit={(e) => void saveSystemPrompt(e)} className="mt-4 flex flex-col gap-2 border-t border-border pt-4">
-            <div className="text-sm text-text">Custom prompt fallback</div>
-            <p className="text-xs text-subtle">
-              Used when no default prompt is selected. Pre-filled with the effective
-              prompt; clear it to fall back to the built-in base.
-            </p>
-            <textarea
-              value={sysPrompt}
-              onChange={(e) => setSysPrompt(e.target.value)}
-              rows={5}
-              disabled={sysLoading || sysSaving}
-              placeholder="Loading the built-in system prompt…"
-              spellCheck={false}
-              className="w-full resize-y rounded-lg border border-border-strong bg-surface px-3 py-2 font-mono text-xs leading-relaxed text-text outline-none transition-colors focus:border-subtle disabled:opacity-70"
-            />
-            <SaveRow
-              saving={sysSaving}
-              saved={sysSaved}
-              error={sysError}
-              pulse={settings ? sysPrompt !== settings.systemPrompt : false}
-            />
-          </form>
+              </Field>
+              <SaveRow
+                saving={promptsSaving}
+                saved={false}
+                error={promptsError}
+                pulse={promptDirty}
+                disabled={!promptCanSave}
+                extra={
+                  promptEditing === 'default' ? (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      onClick={() => void resetDefaultPrompt()}
+                      disabled={promptsSaving || promptFallback.trim() === ''}
+                    >
+                      Reset to default
+                    </Button>
+                  ) : undefined
+                }
+              />
+            </form>
+          </Dialog>
         </Section>
 
         <Section

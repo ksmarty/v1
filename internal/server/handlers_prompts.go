@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 
+	"v1/internal/agent"
 	"v1/internal/store"
 )
 
@@ -80,18 +81,36 @@ func (s *Server) systemPromptForProject(userID string, project *store.Project) s
 	return s.systemPromptFor(userID)
 }
 
+// defaultSystemPrompt is the fallback entry's built-in value: V1_SYSTEM_PROMPT
+// when set, else the compiled-in base prompt. Editing the entry stores an
+// override; resetting it clears that override back to this.
+func (s *Server) defaultSystemPrompt() string {
+	if strings.TrimSpace(s.cfg.SystemPrompt) != "" {
+		return s.cfg.SystemPrompt
+	}
+	return agent.SystemPrompt()
+}
+
 // handleGetPrompts lists the user's prompts and their active choice. The
 // contents travel with the list: a prompt is a few KB of text, and the editor
 // needs every one of them to render.
+//
+// The default/fallback prompt (the one used when no named prompt is default)
+// rides along as `fallback` (the user's override, "" when untouched) and
+// `default` (the built-in value a reset returns to), so the settings list can
+// show it as one item beside the named prompts and edit it in the same modal.
 func (s *Server) handleGetPrompts(w http.ResponseWriter, r *http.Request) {
 	user := s.currentUser(r)
 	active, _ := s.userSetting(user.ID, keyActivePromptID)
+	fallback, _ := s.userSetting(user.ID, keySystemPrompt)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"prompts":  s.promptsFor(user.ID),
 		"activeId": active,
+		"fallback": fallback,
+		"default":  s.defaultSystemPrompt(),
 		// What an un-overridden project runs today (the active prompt, else the
-		// legacy override, else the built-in base), so the UI can say so.
-		"effective": s.systemPromptForProject(user.ID, nil),
+		// fallback, else the built-in base), so the UI can say so.
+		"effective": s.effectiveSystemPrompt(user.ID),
 	})
 }
 
@@ -103,6 +122,9 @@ func (s *Server) handleSavePrompts(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Prompts  []systemPrompt `json:"prompts"`
 		ActiveID string         `json:"activeId"`
+		// nil leaves the fallback untouched (an older client that does not know
+		// about it); "" resets it to the built-in default.
+		Fallback *string `json:"fallback"`
 	}
 	if !decodeJSON(w, r, &body) {
 		return
@@ -130,7 +152,20 @@ func (s *Server) handleSavePrompts(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"prompts": clean, "activeId": active})
+	fallback, _ := s.userSetting(user.ID, keySystemPrompt)
+	if body.Fallback != nil {
+		fallback = strings.TrimSpace(*body.Fallback)
+		if fallback == "" {
+			if err := s.st.DeleteUserSetting(user.ID, keySystemPrompt); err != nil {
+				writeError(w, http.StatusInternalServerError, err.Error())
+				return
+			}
+		} else if err := s.st.SetUserSetting(user.ID, keySystemPrompt, fallback); err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"prompts": clean, "activeId": active, "fallback": fallback})
 }
 
 // normalizePrompts cleans a submitted library: ids generated for prompts saved

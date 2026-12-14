@@ -216,6 +216,7 @@ func (s *Server) routes(m *http.ServeMux) {
 
 	m.HandleFunc("GET /api/projects/{id}/files", s.handleListFiles)
 	m.HandleFunc("GET /api/projects/{id}/file", s.handleReadFile)
+	m.HandleFunc("GET /api/projects/{id}/raw", s.handleRawFile)
 	m.HandleFunc("PUT /api/projects/{id}/file", s.handleWriteFile)
 	m.HandleFunc("DELETE /api/projects/{id}/file", s.handleDeleteFile)
 
@@ -277,6 +278,7 @@ func (s *Server) routes(m *http.ServeMux) {
 	m.HandleFunc("GET /api/github/user", s.handleGitHubUser)
 	m.HandleFunc("GET /api/github/workflows", s.handleGitHubWorkflows)
 	m.HandleFunc("GET /api/github/images", s.handleGitHubImages)
+	m.HandleFunc("GET /api/github/releases", s.handleGitHubReleases)
 	m.HandleFunc("POST /api/github/oauth/device/start", s.handleOAuthDeviceStart)
 	m.HandleFunc("POST /api/github/oauth/device/poll", s.handleOAuthDevicePoll)
 	m.HandleFunc("GET /api/github/scopes", s.handleGitHubScopes)

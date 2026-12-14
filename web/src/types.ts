@@ -681,6 +681,22 @@ export interface GitHubImages {
   images: GitHubContainerImage[];
 }
 
+export interface GitHubRelease {
+  id: number;
+  tagName: string;
+  name: string;
+  htmlUrl: string;
+  publishedAt: string;
+  createdAt: string;
+  prerelease: boolean;
+}
+
+export interface GitHubReleases {
+  owner: string;
+  repo: string;
+  releases: GitHubRelease[];
+}
+
 /**
  * A sub-agent's durable transcript, fetched on demand for the delegate tool's
  * transcript dialog. The shape is the sidecar's raw `conversation.entries`
