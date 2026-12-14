@@ -545,14 +545,17 @@ or `make dev`), then report: (1) the new stamped build version (`v1 <version>
   `repoUrl` from the working tree's `origin` remote (`gitops.RemoteURL`) when
   the user hasn't linked one, so `showGitHubTab` can offer the tab on its own;
   linking or creating a repo in the Git tab refetches the project so the tab
-  appears immediately. The pane's Always-shown controls are the repo field and
-  an icon button opening the repo on GitHub; the Container images section is
-  hidden when the repo publishes none (`GET /api/github/images` answers 200
-  with an empty list on a ghcr 404/NAME_UNKNOWN instead of a 502), Releases
+  appears immediately. The repository is edited in Project settings (`PATCH
+  /api/projects/{id}` with `repoUrl`, a bare `owner/name` normalizes to the
+  GitHub URL), not in the GitHub tab — the tab has no repo input, just the
+  repo name with Refresh and open-on-GitHub buttons. The pane's always-shown
+  controls are that header; the Container images section is hidden when the
+  repo publishes none (`GET /api/github/images` answers 200 with an empty
+  list on a ghcr 404/NAME_UNKNOWN or 403/DENIED instead of a 502), Releases
   (`GET /api/github/releases`) lists published releases newest first, and each
   workflow run row puts a small icon "view run" link directly to the right of
   its status badge (the badge itself links to the run too). Project settings
-  save the text fields (name/instructions)
+  save the text fields (name/instructions/repo)
   through a scoped Save button under them, while each toggle saves immediately.
   Memories are edited in a full-screen `Dialog` with a tags field.
 - GitHub OAuth scopes are user-selectable: the Settings GitHub section's

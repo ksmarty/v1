@@ -18,6 +18,7 @@ export default function ProjectPane({
   onProjectChange: (p: Project) => void;
 }) {
   const [name, setName] = useState('');
+  const [repoUrl, setRepoUrl] = useState('');
   const [previewCommand, setPreviewCommand] = useState('');
   const [instructions, setInstructions] = useState('');
   const [autoPush, setAutoPush] = useState(false);
@@ -47,13 +48,14 @@ export default function ProjectPane({
 
   useEffect(() => {
     setName(project?.name ?? '');
+    setRepoUrl(project?.repoUrl ?? '');
     setPreviewCommand(project?.previewCommand ?? '');
     setInstructions(project?.instructions ?? '');
     setAutoPush(project?.autoPush ?? false);
     setPreviewDisabled(project?.previewDisabled ?? false);
     setVercelMode(project?.vercelMode ?? 'auto');
     setGithubTab(project?.githubTab ?? 'auto');
-  }, [project?.id, project?.name, project?.previewCommand, project?.instructions, project?.promptId, project?.autoPush, project?.previewDisabled, project?.vercelMode, project?.githubTab]);
+  }, [project?.id, project?.name, project?.repoUrl, project?.previewCommand, project?.instructions, project?.promptId, project?.autoPush, project?.previewDisabled, project?.vercelMode, project?.githubTab]);
 
   // The Save button only covers the text fields above it.
   const saveText = async (e: FormEvent) => {
@@ -63,7 +65,7 @@ export default function ProjectPane({
     setSaved(false);
     setError(null);
     try {
-      const updated = await api.updateProject(project.id, { name, previewCommand, instructions });
+      const updated = await api.updateProject(project.id, { name, repoUrl, previewCommand, instructions });
       onProjectChange({ ...project, ...updated });
       setSaved(true);
     } catch (err) {
@@ -94,6 +96,7 @@ export default function ProjectPane({
   const textDirty = Boolean(
     project &&
       (name !== project.name ||
+        repoUrl !== (project.repoUrl ?? '') ||
         previewCommand !== (project.previewCommand ?? '') ||
         instructions !== (project.instructions ?? '')),
   );
@@ -113,6 +116,20 @@ export default function ProjectPane({
           <form onSubmit={(e) => void saveText(e)} className="flex flex-col gap-3">
             <Field label="Name">
               <Input value={name} onChange={(e) => setName(e.target.value)} autoComplete="off" />
+            </Field>
+            <Field label="GitHub repository">
+              <Input
+                value={repoUrl}
+                onChange={(e) => setRepoUrl(e.target.value)}
+                placeholder="owner/name or https://github.com/owner/name"
+                autoComplete="off"
+                className="font-mono text-xs"
+              />
+              <p className="mt-1 text-[11px] text-subtle">
+                The repository the GitHub tab shows actions, releases and
+                container images for. Left empty, it is detected from the
+                project's git origin remote.
+              </p>
             </Field>
             <Field label="Preview command (optional override)">
               <Input
@@ -190,8 +207,8 @@ export default function ProjectPane({
                 ))}
               </div>
               <p className="mt-1.5 text-xs text-subtle">
-                Whether the chat offers the GitHub tab. Auto shows it when this project's repository
-                is on GitHub; use Always to point the tab at any repo, or Never to hide it.
+                Whether the chat offers the GitHub tab. Auto shows it when this project has a GitHub
+                repository; use Always to show the tab for any repository, or Never to hide it.
               </p>
             </Field>
             <Field label="Preview">

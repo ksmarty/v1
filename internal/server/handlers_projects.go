@@ -95,6 +95,10 @@ func (s *Server) handleUpdateProject(w http.ResponseWriter, r *http.Request) {
 		Ephemeral *bool `json:"ephemeral"`
 		// "" inherits the account's active system prompt.
 		PromptID *string `json:"promptId"`
+		// The project's GitHub repository (owner/name or a GitHub URL), used by
+		// the GitHub tab. Empty clears the linked repo so it is detected from
+		// the working tree's origin remote again.
+		RepoURL *string `json:"repoUrl"`
 	}
 	if !decodeJSON(w, r, &body) {
 		return
@@ -123,6 +127,12 @@ func (s *Server) handleUpdateProject(w http.ResponseWriter, r *http.Request) {
 	}
 	if body.PromptID != nil {
 		if err := s.st.UpdateProjectPrompt(p.ID, strings.TrimSpace(*body.PromptID)); err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+	}
+	if body.RepoURL != nil {
+		if err := s.st.SetProjectRepoURL(p.ID, normalizeRepoInput(*body.RepoURL)); err != nil {
 			writeError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
@@ -198,6 +208,22 @@ func (s *Server) handleUpdateProject(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, toProjectJSON(updated))
+}
+
+// normalizeRepoInput accepts what a user types in the project settings repo
+// field: a bare `owner/name` becomes the GitHub URL (so the GitHub tab's
+// auto-show regex and the URL parser agree), while a full URL or an ssh remote
+// is kept as given.
+func normalizeRepoInput(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" || strings.Contains(s, "://") || strings.Contains(s, ":") || strings.Contains(s, "@") {
+		return s
+	}
+	parts := strings.Split(s, "/")
+	if len(parts) == 2 && parts[0] != "" && parts[1] != "" {
+		return "https://github.com/" + s
+	}
+	return s
 }
 
 func (s *Server) handleListProjects(w http.ResponseWriter, r *http.Request) {

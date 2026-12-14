@@ -404,7 +404,7 @@ export const api = {
     }>('/api/prompts'),
   savePrompts: (body: { prompts: SystemPrompt[]; activeId: string; fallback?: string }) =>
     put<{ prompts: SystemPrompt[]; activeId: string; fallback: string }>('/api/prompts', body),
-  updateProject: (id: string, body: { name?: string; previewCommand?: string; instructions?: string; promptId?: string; autoPush?: boolean; previewDisabled?: boolean; vercelEnabled?: boolean; vercelMode?: 'auto' | 'on' | 'off'; githubTab?: 'auto' | 'on' | 'off'; ephemeral?: boolean }) =>
+  updateProject: (id: string, body: { name?: string; previewCommand?: string; instructions?: string; promptId?: string; repoUrl?: string; autoPush?: boolean; previewDisabled?: boolean; vercelEnabled?: boolean; vercelMode?: 'auto' | 'on' | 'off'; githubTab?: 'auto' | 'on' | 'off'; ephemeral?: boolean }) =>
     patch<Project>(`/api/projects/${id}`, body),
   deleteProject: (id: string) => request<void>(`/api/projects/${id}`, { method: 'DELETE' }),
   importProject: (repoUrl: string, name?: string) =>

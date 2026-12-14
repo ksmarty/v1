@@ -1,8 +1,8 @@
-import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../api';
 import type { GitHubContainerImage, GitHubRelease, GitHubWorkflowRun } from '../types';
 import { errMsg } from '../utils';
-import { Button, ErrorBox, Input, Spinner } from './ui';
+import { Button, ErrorBox, Spinner } from './ui';
 import { IconExternalLink, IconGitHub, IconRefresh } from './icons';
 
 // One entry per owner/name, kept for the life of the page. The pane is
@@ -20,21 +20,19 @@ const repoCache = new Map<
   }
 >();
 
-// GitHub Actions runs, releases and published container-image repos for any
-// public repo (private repos need a token configured in Settings). The repo is
-// prefilled from the linked project repo, but can point at any GitHub
-// repository.
+// GitHub Actions runs, releases and published container-image repos for the
+// project's GitHub repository (private repos need a token configured in
+// Settings). The repository is set in Project settings and pushed in here as
+// `repoUrl`.
 export default function GitHubPane({ repoUrl }: { repoUrl?: string }) {
-  const suggested = useMemo(() => {
+  const repo = useMemo(() => {
     const s = (repoUrl ?? '').trim();
-    const m = s.match(/github\.com\/([^\/]+\/[^\/]+)/);
+    const m = s.match(/github\.com[:\/]([^\/]+\/[^\/]+)/) ?? s.match(/^([^\/\s]+\/[^\/\s]+)$/);
     if (!m) return '';
     return m[1].replace(/\.git$/, '');
   }, [repoUrl]);
+  const owner = repo.split('/')[0] ?? '';
 
-  const [query, setQuery] = useState(suggested);
-  const [owner, setOwner] = useState(suggested.split('/')[0] ?? '');
-  const [repo, setRepo] = useState(suggested);
   const [workflows, setWorkflows] = useState<GitHubWorkflowRun[] | null>(null);
   const [images, setImages] = useState<GitHubContainerImage[] | null>(null);
   const [releases, setReleases] = useState<GitHubRelease[] | null>(null);
@@ -44,48 +42,46 @@ export default function GitHubPane({ repoUrl }: { repoUrl?: string }) {
   const autoLoaded = useRef('');
 
   useEffect(() => {
-    if (suggested) {
-      setQuery(suggested);
-      setOwner(suggested.split('/')[0] ?? '');
-      if (autoLoaded.current !== suggested) {
-        autoLoaded.current = suggested;
-        // Reopening the tab for the same repo shows what we already have
-        // instead of loading it again.
-        const hit = repoCache.get(suggested);
-        if (hit) {
-          setRepo(suggested);
-          setWorkflows(hit.workflows);
-          setImages(hit.images);
-          setReleases(hit.releases);
-          setTotalTags(hit.totalTags);
-          setError(hit.error);
-        } else {
-          void loadRepo(suggested);
-        }
-      }
-    }
-  }, [suggested]);
-
-  const loadRepo = async (repo: string) => {
     if (!repo) {
-      setError('Enter a repository as owner/name, e.g. octocat/Hello-World.');
+      setWorkflows(null);
+      setImages(null);
+      setReleases(null);
+      setTotalTags(0);
+      setError(null);
+      return;
+    }
+    if (autoLoaded.current === repo) return;
+    autoLoaded.current = repo;
+    // Reopening the tab for the same repo shows what we already have
+    // instead of loading it again.
+    const hit = repoCache.get(repo);
+    if (hit) {
+      setWorkflows(hit.workflows);
+      setImages(hit.images);
+      setReleases(hit.releases);
+      setTotalTags(hit.totalTags);
+      setError(hit.error);
+    } else {
+      void loadRepo(repo);
+    }
+  }, [repo]);
+
+  const loadRepo = async (target: string) => {
+    if (!target) {
+      setError('Set the repository in Project settings.');
       return;
     }
     setLoading(true);
     setError(null);
-    const parts = repo.split('/');
-    const own = parts[0] ?? '';
-    setOwner(own);
-    setRepo(repo);
     setWorkflows(null);
     setImages(null);
     setReleases(null);
     setTotalTags(0);
     try {
       const [w, im, rel] = await Promise.allSettled([
-        api.githubWorkflows(repo),
-        api.githubImages(repo),
-        api.githubReleases(repo),
+        api.githubWorkflows(target),
+        api.githubImages(target),
+        api.githubReleases(target),
       ]);
       const wf = w.status === 'fulfilled' ? w.value.workflows : [];
       const imgs = im.status === 'fulfilled' ? im.value.images : [];
@@ -100,7 +96,7 @@ export default function GitHubPane({ repoUrl }: { repoUrl?: string }) {
       setReleases(rels);
       setTotalTags(tagTotal);
       if (merged) setError(merged);
-      repoCache.set(repo, {
+      repoCache.set(target, {
         workflows: wf,
         images: imgs,
         releases: rels,
@@ -112,11 +108,6 @@ export default function GitHubPane({ repoUrl }: { repoUrl?: string }) {
     } finally {
       setLoading(false);
     }
-  };
-
-  const load = (e?: FormEvent) => {
-    e?.preventDefault();
-    void loadRepo(query.trim());
   };
 
   const badge = (s: string, c: string | null, url?: string) => {
@@ -150,18 +141,33 @@ export default function GitHubPane({ repoUrl }: { repoUrl?: string }) {
 
   return (
     <div className="flex h-full min-h-0 flex-col overflow-y-auto v1-no-scrollbar">
-      <div className="border-b border-border p-3">
-        <form onSubmit={load} className="flex items-center gap-2">
-          <Input
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder="owner/name"
-            className="flex-1"
-          />
-          <Button type="submit" disabled={loading}>
-            {loading ? <Spinner /> : <IconGitHub className="h-4 w-4" />}
-            <span>Load</span>
-          </Button>
+      <div className="flex items-center justify-between gap-2 border-b border-border p-3">
+        <div className="min-w-0">
+          <div className="flex items-center gap-2">
+            <IconGitHub className="h-4 w-4 shrink-0 text-dim" />
+            <span className="truncate font-mono text-sm text-text">
+              {repo || 'No repository set'}
+            </span>
+          </div>
+          {!repo && (
+            <p className="mt-1 text-xs text-subtle">
+              Set a GitHub repository in Project settings to see its actions,
+              releases and container images here.
+            </p>
+          )}
+        </div>
+        <div className="flex shrink-0 items-center gap-2">
+          {repo && (
+            <Button
+              variant="outline"
+              onClick={() => void loadRepo(repo)}
+              disabled={loading}
+              title="Refresh"
+              aria-label="Refresh"
+            >
+              {loading ? <Spinner /> : <IconRefresh className="h-4 w-4" />}
+            </Button>
+          )}
           {repoHref && (
             <a
               href={repoHref}
@@ -174,7 +180,7 @@ export default function GitHubPane({ repoUrl }: { repoUrl?: string }) {
               <IconExternalLink className="h-4 w-4" />
             </a>
           )}
-        </form>
+        </div>
       </div>
 
       {error && <div className="p-3"><ErrorBox message={error} /></div>}
@@ -272,7 +278,9 @@ export default function GitHubPane({ repoUrl }: { repoUrl?: string }) {
           <IconRefresh className="h-3.5 w-3.5" /> GitHub Actions
         </h3>
         {workflows === null ? (
-          <p className="text-sm text-subtle">No repo loaded yet.</p>
+          <p className="text-sm text-subtle">
+            {repo ? 'No repo loaded yet.' : 'Set a repository in Project settings.'}
+          </p>
         ) : workflows.length === 0 ? (
           <p className="text-sm text-subtle">No workflow runs found.</p>
         ) : (
