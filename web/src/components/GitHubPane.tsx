@@ -252,7 +252,11 @@ export default function GitHubPane({ repoUrl }: { repoUrl?: string }) {
       )}
 
       {releases !== null && releases.length > 0 && (
-        <div className="p-3 pt-0">
+        <div
+          className={
+            images !== null && images.length > 0 && !imagesInReleases ? 'p-3 pt-0' : 'p-3'
+          }
+        >
           <h3 className="mb-2 flex items-center gap-2 text-xs font-semibold uppercase tracking-wide text-dim">
             <IconGitHub className="h-3.5 w-3.5" /> Releases
           </h3>
