@@ -303,6 +303,9 @@ CREATE TABLE pending_asks_v2 (
 	}
 	if err := migrateAddColumns(db, "projects", map[string]string{
 		"session_seq": "ALTER TABLE projects ADD COLUMN session_seq INTEGER NOT NULL DEFAULT 0",
+		// The named system prompt this project runs, chosen from the user's
+		// library. NULL inherits whatever the account has active.
+		"prompt_id": "ALTER TABLE projects ADD COLUMN prompt_id TEXT",
 	}); err != nil {
 		return err
 	}
@@ -956,12 +959,15 @@ func (s *Store) DeleteSession(token string) error {
 
 // Project is a row of the projects table.
 type Project struct {
-	ID              string
-	Name            string
-	Path            string
-	RepoURL         string
-	PreviewCommand  string
-	Instructions    string
+	ID             string
+	Name           string
+	Path           string
+	RepoURL        string
+	PreviewCommand string
+	Instructions   string
+	// PromptID names one of the user's system prompts; empty inherits the
+	// account default, and no prompts at all means the built-in base.
+	PromptID        string
 	OwnerID         string
 	AutoPush        bool
 	PreviewDisabled bool
@@ -994,9 +1000,9 @@ func (s *Store) CreateProject(p *Project) error {
 	t := now()
 	p.CreatedAt = t
 	p.UpdatedAt = t
-	_, err := s.db.Exec(`INSERT INTO projects (id, name, path, repo_url, preview_command, instructions, owner_id, auto_push, preview_disabled, vercel_enabled, github_tab, vercel_project, ephemeral, created_at, updated_at)
-		VALUES (?, ?, ?, NULLIF(?, ''), NULLIF(?, ''), NULLIF(?, ''), NULLIF(?, ''), ?, ?, ?, NULLIF(?, ''), ?, ?, ?, ?)`,
-		p.ID, p.Name, p.Path, p.RepoURL, p.PreviewCommand, p.Instructions, p.OwnerID, boolInt(p.AutoPush), boolInt(p.PreviewDisabled), boolInt(p.VercelEnabled), p.GitHubTab, p.VercelProject, boolInt(p.Ephemeral), p.CreatedAt, p.UpdatedAt)
+	_, err := s.db.Exec(`INSERT INTO projects (id, name, path, repo_url, preview_command, instructions, owner_id, auto_push, preview_disabled, vercel_enabled, github_tab, vercel_project, ephemeral, prompt_id, created_at, updated_at)
+		VALUES (?, ?, ?, NULLIF(?, ''), NULLIF(?, ''), NULLIF(?, ''), NULLIF(?, ''), ?, ?, ?, NULLIF(?, ''), ?, ?, NULLIF(?, ''), ?, ?)`,
+		p.ID, p.Name, p.Path, p.RepoURL, p.PreviewCommand, p.Instructions, p.OwnerID, boolInt(p.AutoPush), boolInt(p.PreviewDisabled), boolInt(p.VercelEnabled), p.GitHubTab, p.VercelProject, boolInt(p.Ephemeral), p.PromptID, p.CreatedAt, p.UpdatedAt)
 	return err
 }
 
@@ -1006,14 +1012,15 @@ type scanner interface {
 
 func scanProject(row scanner) (*Project, error) {
 	var p Project
-	var repoURL, previewCmd, instructions, ownerID, githubTab, vercelProject, vercelMode sql.NullString
+	var repoURL, previewCmd, instructions, promptID, ownerID, githubTab, vercelProject, vercelMode sql.NullString
 	var autoPush, previewDisabled, vercelEnabled, ephemeral, archived int
-	if err := row.Scan(&p.ID, &p.Name, &p.Path, &repoURL, &previewCmd, &instructions, &ownerID, &autoPush, &previewDisabled, &vercelEnabled, &githubTab, &vercelProject, &vercelMode, &ephemeral, &archived, &p.CreatedAt, &p.UpdatedAt); err != nil {
+	if err := row.Scan(&p.ID, &p.Name, &p.Path, &repoURL, &previewCmd, &instructions, &ownerID, &autoPush, &previewDisabled, &vercelEnabled, &githubTab, &vercelProject, &vercelMode, &ephemeral, &archived, &p.CreatedAt, &p.UpdatedAt, &promptID); err != nil {
 		return nil, err
 	}
 	p.RepoURL = repoURL.String
 	p.PreviewCommand = previewCmd.String
 	p.Instructions = instructions.String
+	p.PromptID = promptID.String
 	p.OwnerID = ownerID.String
 	p.AutoPush = autoPush != 0
 	p.PreviewDisabled = previewDisabled != 0
@@ -1026,7 +1033,7 @@ func scanProject(row scanner) (*Project, error) {
 	return &p, nil
 }
 
-const projectCols = `id, name, path, repo_url, preview_command, instructions, owner_id, auto_push, preview_disabled, vercel_enabled, github_tab, vercel_project, vercel_mode, ephemeral, archived, created_at, updated_at`
+const projectCols = `id, name, path, repo_url, preview_command, instructions, owner_id, auto_push, preview_disabled, vercel_enabled, github_tab, vercel_project, vercel_mode, ephemeral, archived, created_at, updated_at, prompt_id`
 
 // UpdateProjectAutoPush toggles the per-project auto-push flag.
 func (s *Store) UpdateProjectAutoPush(id string, autoPush bool) error {
@@ -1050,6 +1057,13 @@ func (s *Store) UpdateProjectVercelEnabled(id string, enabled bool) error {
 // once its Git repository has been imported there.
 func (s *Store) SetProjectVercelProject(id, name string) error {
 	_, err := s.db.Exec(`UPDATE projects SET vercel_project = ?, updated_at = ? WHERE id = ?`, name, now(), id)
+	return err
+}
+
+// UpdateProjectPrompt records which of the user's system prompts this project
+// runs. Empty means "inherit the account default".
+func (s *Store) UpdateProjectPrompt(id, promptID string) error {
+	_, err := s.db.Exec(`UPDATE projects SET prompt_id = NULLIF(?, ''), updated_at = ? WHERE id = ?`, promptID, now(), id)
 	return err
 }
 

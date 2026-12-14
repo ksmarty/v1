@@ -25,18 +25,21 @@ type projectJSON struct {
 	PreviewCommand        string `json:"previewCommand,omitempty"`
 	DefaultPreviewCommand string `json:"defaultPreviewCommand"`
 	Instructions          string `json:"instructions,omitempty"`
-	AutoPush              bool   `json:"autoPush"`
-	PreviewDisabled       bool   `json:"previewDisabled"`
-	VercelEnabled         bool   `json:"vercelEnabled"`
+	// PromptID is the system prompt this project runs, chosen from the user's
+	// library. Absent means "inherit the account default".
+	PromptID        string `json:"promptId,omitempty"`
+	AutoPush        bool   `json:"autoPush"`
+	PreviewDisabled bool   `json:"previewDisabled"`
+	VercelEnabled   bool   `json:"vercelEnabled"`
 	// VercelMode is the resolved selector value ("auto" when unset): "auto"
 	// shows the header button while the workspace has a vercel.json.
-	VercelMode     string `json:"vercelMode"`
-	HasVercelJSON  bool   `json:"hasVercelJson"`
-	VercelProject  string `json:"vercelProject,omitempty"`
-	GitHubTab      string `json:"githubTab"`
-	Ephemeral      bool   `json:"ephemeral"`
-	CreatedAt      int64  `json:"createdAt"`
-	UpdatedAt      int64  `json:"updatedAt"`
+	VercelMode    string `json:"vercelMode"`
+	HasVercelJSON bool   `json:"hasVercelJson"`
+	VercelProject string `json:"vercelProject,omitempty"`
+	GitHubTab     string `json:"githubTab"`
+	Ephemeral     bool   `json:"ephemeral"`
+	CreatedAt     int64  `json:"createdAt"`
+	UpdatedAt     int64  `json:"updatedAt"`
 }
 
 func toProjectJSON(p *store.Project) projectJSON {
@@ -55,6 +58,7 @@ func toProjectJSON(p *store.Project) projectJSON {
 		PreviewCommand:        p.PreviewCommand,
 		DefaultPreviewCommand: preview.DefaultPreviewCommand(p.Path),
 		Instructions:          p.Instructions,
+		PromptID:              p.PromptID,
 		AutoPush:              p.AutoPush,
 		PreviewDisabled:       p.PreviewDisabled,
 		VercelEnabled:         mode == "on" || (mode == "auto" && vercelJSONErr == nil),
@@ -81,14 +85,16 @@ func (s *Server) handleUpdateProject(w http.ResponseWriter, r *http.Request) {
 		AutoPush        *bool   `json:"autoPush"`
 		PreviewDisabled *bool   `json:"previewDisabled"`
 		VercelEnabled   *bool   `json:"vercelEnabled"`
-	// "auto", "on" or "off" for the Vercel button and agent deploy tools;
-	// empty leaves it unchanged.
-	VercelMode *string `json:"vercelMode"`
+		// "auto", "on" or "off" for the Vercel button and agent deploy tools;
+		// empty leaves it unchanged.
+		VercelMode *string `json:"vercelMode"`
 		// "auto", "on" or "off"; empty leaves it unchanged.
 		GitHubTab *string `json:"githubTab"`
 		// Clearing ephemeral converts a scratch project into a permanent one
 		// so it stops being swept by the idle auto-archive.
 		Ephemeral *bool `json:"ephemeral"`
+		// "" inherits the account's active system prompt.
+		PromptID *string `json:"promptId"`
 	}
 	if !decodeJSON(w, r, &body) {
 		return
@@ -111,6 +117,12 @@ func (s *Server) handleUpdateProject(w http.ResponseWriter, r *http.Request) {
 			instructions = strings.TrimSpace(*body.Instructions)
 		}
 		if err := s.st.UpdateProjectSettings(p.ID, name, previewCommand, instructions); err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+	}
+	if body.PromptID != nil {
+		if err := s.st.UpdateProjectPrompt(p.ID, strings.TrimSpace(*body.PromptID)); err != nil {
 			writeError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
@@ -370,7 +382,7 @@ func (s *Server) handleUnarchiveProject(w http.ResponseWriter, r *http.Request) 
 	}
 	if err := s.st.SetProjectArchived(p.ID, false); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
-			return
+		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }

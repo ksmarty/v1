@@ -686,7 +686,9 @@ func (s *Server) streamChatTurn(w http.ResponseWriter, r *http.Request, p *store
 	mcpTools, _ := s.mcp.Sync(ctx)
 	params.ExtraTools = mcpTools
 	params.SkillsPrompt = s.skillsSystemPrompt()
-	params.SystemPrompt = s.systemPromptFor(userID)
+	// The project may name one of the user's prompts; that beats their account
+	// default, which beats the legacy single override.
+	params.SystemPrompt = s.systemPromptForProject(userID, p)
 	params.ToonEnabled = s.toonEnabled(userID)
 	params.DisabledTools = s.disabledTools(userID)
 	params.ApprovalMode = s.permissionMode(userID)

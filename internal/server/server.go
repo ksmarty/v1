@@ -190,6 +190,8 @@ func (s *Server) routes(m *http.ServeMux) {
 
 	m.HandleFunc("GET /api/settings", s.handleGetSettings)
 	m.HandleFunc("PUT /api/settings", s.handlePutSettings)
+	m.HandleFunc("GET /api/prompts", s.handleGetPrompts)
+	m.HandleFunc("PUT /api/prompts", s.handleSavePrompts)
 	m.HandleFunc("POST /api/settings/test-llm", s.handleTestLLM)
 	m.HandleFunc("POST /api/settings/test-embedding", s.handleTestEmbedding)
 

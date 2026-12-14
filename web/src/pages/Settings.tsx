@@ -5,7 +5,14 @@ import { api, clearClientCaches, type SavedProviderInput, type SettingsUpdate } 
 import { testNotification } from '../notify';
 import { applyAppearance, saveAppearance } from '../appearance';
 import { pushSupported, registerPush } from '../push';
-import type { Settings as SettingsType, UserInfo, Provider, ProviderModel, ToolExposure } from '../types';
+import type {
+  Settings as SettingsType,
+  UserInfo,
+  Provider,
+  ProviderModel,
+  SystemPrompt,
+  ToolExposure,
+} from '../types';
 import {
   errMsg,
   getChatSide,
@@ -2086,6 +2093,11 @@ export default function Settings() {
   // Editable system prompt — pre-filled with the effective prompt (server GET
   // returns the override, else the built-in base).
   const [sysPrompt, setSysPrompt] = useState('');
+  // The named prompt library: several prompts per account, one active, and a
+  // project can point at any of them (Project settings → System prompt).
+  const [prompts, setPrompts] = useState<SystemPrompt[]>([]);
+  const [activePromptId, setActivePromptId] = useState('');
+  const [promptsLoaded, setPromptsLoaded] = useState(false);
   const [sysLoading, setSysLoading] = useState(true);
   const [sysSaving, setSysSaving] = useState(false);
   const [sysSaved, setSysSaved] = useState(false);
@@ -2235,6 +2247,14 @@ export default function Settings() {
 
   const reloadSettings = () => {
     api
+      .getPrompts()
+      .then((lib) => {
+        setPrompts(lib.prompts ?? []);
+        setActivePromptId(lib.activeId ?? '');
+        setPromptsLoaded(true);
+      })
+      .catch(() => setPromptsLoaded(true));
+    api
       .getSettings()
       .then((s) => {
         setSettings(s);
@@ -2255,6 +2275,7 @@ export default function Settings() {
         // The GET value is the effective prompt (override, or the built-in
         // base), so the editor starts pre-filled with what the agent runs.
         setSysPrompt(s.systemPrompt ?? '');
+        setPromptsLoaded(true);
         setSysLoading(false);
       })
       .catch((e) => {
@@ -2620,6 +2641,48 @@ export default function Settings() {
     } finally {
       setSysSaving(false);
     }
+  };
+
+  // The library saves on its own: it is configuration, not a prompt override
+  // that takes effect for every chat.
+  const savePrompts = async (e: FormEvent) => {
+    e.preventDefault();
+    setSysSaving(true);
+    setSysSaved(false);
+    setSysError(null);
+    try {
+      const saved = await api.savePrompts({ prompts, activeId: activePromptId });
+      setPrompts(saved.prompts ?? []);
+      setActivePromptId(saved.activeId ?? '');
+      setSysSaved(true);
+    } catch (err) {
+      setSysError(errMsg(err));
+    } finally {
+      setSysSaving(false);
+    }
+  };
+
+  const addPrompt = () => {
+    const n = prompts.length + 1;
+    setPrompts([
+      ...prompts,
+      { id: '', name: `Prompt ${n}`, content: '' },
+    ]);
+    setSysSaved(false);
+  };
+
+  const updatePrompt = (index: number, patch: Partial<SystemPrompt>) => {
+    setPrompts(prompts.map((p, i) => (i === index ? { ...p, ...patch } : p)));
+    setSysSaved(false);
+  };
+
+  const removePrompt = (index: number) => {
+    const removed = prompts[index];
+    const next = prompts.filter((_, i) => i !== index);
+    setPrompts(next);
+    // The account default follows the removal instead of dangling.
+    if (removed && activePromptId === removed.id) setActivePromptId('');
+    setSysSaved(false);
   };
 
   const saveDefaultThinking = async (value: string) => {
@@ -3072,24 +3135,99 @@ export default function Settings() {
 
         <Section
           id="sec-system-prompt"
-          title="Global system prompt"
-          description="Replaces the built-in system prompt v1 runs every chat with. Pre-filled with the built-in base; empty clears your override and restores the built-in."
+          title="System prompts"
+          description="Named prompts you can run instead of the built-in base. The default applies to every chat; a project can pick its own in Project settings."
         >
-          <form onSubmit={(e) => void saveSystemPrompt(e)} className="flex flex-col gap-3">
-            {sysLoading && <p className="text-xs text-subtle">Loading…</p>}
+          <form onSubmit={(e) => void savePrompts(e)} className="flex flex-col gap-3">
+            {sysLoading && !promptsLoaded && <p className="text-xs text-subtle">Loading…</p>}
+            {promptsLoaded && prompts.length === 0 && (
+              <p className="text-xs text-subtle">
+                No saved prompts yet — chats run the built-in prompt, plus whatever
+                a project adds as custom instructions
+                {settings?.systemPrompt ? ' and your saved custom prompt' : ''}.
+              </p>
+            )}
+            {prompts.map((prompt, i) => (
+              <div key={`${prompt.id || 'new'}-${i}`} className="rounded-lg border border-border bg-surface p-3">
+                <div className="flex items-center gap-2">
+                  <input
+                    value={prompt.name}
+                    onChange={(e) => updatePrompt(i, { name: e.target.value })}
+                    placeholder="Prompt name"
+                    autoComplete="off"
+                    className="min-w-0 flex-1 rounded-md border border-border-strong bg-canvas px-2 py-1 text-sm text-text outline-none focus:border-subtle"
+                  />
+                  <label className="flex shrink-0 items-center gap-1.5 text-xs text-dim">
+                    <input
+                      type="radio"
+                      name="active-prompt"
+                      checked={activePromptId === prompt.id && prompt.id !== ''}
+                      onChange={() => setActivePromptId(prompt.id)}
+                      disabled={prompt.id === ''}
+                      className="accent-current"
+                    />
+                    Default
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => removePrompt(i)}
+                    className="shrink-0 rounded-md px-2 py-1 text-xs text-dim transition-colors hover:bg-border hover:text-text"
+                  >
+                    Remove
+                  </button>
+                </div>
+                <textarea
+                  value={prompt.content}
+                  onChange={(e) => updatePrompt(i, { content: e.target.value })}
+                  rows={6}
+                  spellCheck={false}
+                  placeholder="The full system prompt sent to the model for this choice."
+                  className="mt-2 w-full resize-y rounded-md border border-border-strong bg-canvas px-2 py-1.5 font-mono text-xs leading-relaxed text-text outline-none transition-colors focus:border-subtle"
+                />
+                <p className="mt-1 text-[11px] text-subtle">
+                  {prompt.id ? (
+                    <>
+                      id <code className="text-dim">{prompt.id}</code> — a project can
+                      pick this one and keep your default unchanged.
+                    </>
+                  ) : (
+                    'New prompts get an id when you save.'
+                  )}
+                </p>
+              </div>
+            ))}
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={addPrompt}
+                className="rounded-md border border-border-strong px-3 py-1.5 text-sm text-text transition-colors hover:bg-border"
+              >
+                Add prompt
+              </button>
+              {prompts.length > 0 && activePromptId === '' && (
+                <span className="text-[11px] text-subtle">
+                  No default selected — chats fall back to your custom prompt below.
+                </span>
+              )}
+            </div>
+            <SaveRow saving={sysSaving} saved={sysSaved} error={sysError} pulse={!sysSaved} />
+          </form>
+
+          <form onSubmit={(e) => void saveSystemPrompt(e)} className="mt-4 flex flex-col gap-2 border-t border-border pt-4">
+            <div className="text-sm text-text">Custom prompt fallback</div>
+            <p className="text-xs text-subtle">
+              Used when no default prompt is selected. Pre-filled with the effective
+              prompt; clear it to fall back to the built-in base.
+            </p>
             <textarea
               value={sysPrompt}
               onChange={(e) => setSysPrompt(e.target.value)}
-              rows={7}
+              rows={5}
               disabled={sysLoading || sysSaving}
               placeholder="Loading the built-in system prompt…"
               spellCheck={false}
               className="w-full resize-y rounded-lg border border-border-strong bg-surface px-3 py-2 font-mono text-xs leading-relaxed text-text outline-none transition-colors focus:border-subtle disabled:opacity-70"
             />
-            <p className="text-[11px] text-subtle">
-              This is the full prompt sent to the model. Save normally to keep it;
-              clear it and save to fall back to the built-in base.
-            </p>
             <SaveRow
               saving={sysSaving}
               saved={sysSaved}

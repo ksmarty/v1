@@ -253,6 +253,13 @@ export interface PreviewInfo {
   url: string;
 }
 
+/** One entry of the user's named system prompt library. */
+export interface SystemPrompt {
+  id: string;
+  name: string;
+  content: string;
+}
+
 export interface Project {
   id: string;
   name: string;
@@ -260,6 +267,8 @@ export interface Project {
   previewCommand?: string;
   defaultPreviewCommand?: string;
   instructions?: string;
+  /** Named system prompt this project runs; absent inherits the account default. */
+  promptId?: string;
   autoPush: boolean;
   previewDisabled?: boolean;
   /** Effective Vercel state: selector "on", or "auto" with a vercel.json present. Server-computed. */

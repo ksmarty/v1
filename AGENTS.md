@@ -82,6 +82,17 @@ React SPA (Vite + TypeScript), both built into a single binary.
   call cut off by the output
   limit is dropped with an info event and a model-visible note (never
   silently), so the model switches to the path form instead of re-inlining.
+  The JSON-RPC bridge caps one frame at 64 MB (`maxLine` in
+  `internal/harness/rpc.go`, matching the sidecar's own send limit), and a frame
+  past it costs one failed call, never the connection: the reader drains it
+  without buffering, then fails the pending call (or answers the request with
+  "response too large") using the id it recovers from the first 4 KB
+  (`frameHead`/`dropOversizeFrame`). Closing instead restarted the sidecar and
+  killed every other running turn with it. The watch snapshot is what used to
+  blow past the cap: pi-durable ships the conversation's WHOLE transcript in it,
+  images included, and Go ignores the entries — it keeps its own transcript — so
+  `snapshotForBridge` in `sidecar/src/host.js` drops them and keeps only the
+  count (`sidecar/test/snapshot.test.mjs`).
   The provider spec carries the model's output ceiling (models.dev
   `limit.output`) as `maxTokens`, so a reasoning model is not capped at the
   sidecar's 8192 fallback and cannot spend its whole window thinking; a turn
@@ -386,6 +397,18 @@ or `make dev`), then report: (1) the new stamped build version (`v1 <version>
   Never) also drives the header button — auto shows it once the workspace has
   a `vercel.json` (the `hasVercelJson` field on the project JSON), always
   shows it regardless, never hides both button and tools.
+- System prompts are a per-user library, not one string: `GET/PUT /api/prompts`
+  (`internal/server/handlers_prompts.go`, keys `system_prompts` and
+  `active_prompt_id` in `user_settings`) holds named prompts and the account's
+  default, and a project can name one of them (`projects.prompt_id`, Project
+  settings → System prompt, `PATCH /api/projects/{id}` with `promptId`).
+  `systemPromptForProject` resolves most-specific-first: the project's choice,
+  then the account default, then the legacy single override (`keySystemPrompt`,
+  kept as the "custom prompt fallback" in Settings → System prompts), then
+  `V1_SYSTEM_PROMPT`. A project pointing at a deleted prompt falls back instead
+  of failing the turn. Resolution happens once in `streamChatTurn`, so the
+  harness path inherits it through `agent.BuildSystemPrompt`, and project custom
+  instructions are appended to whichever prompt runs.
 - The bundled `delegate` extension runs a task in a separate sub-agent
   conversation (harness `delegate`) and appends `[v1-subagent:<conversationId>]`
   to its result. The delegate card is one clickable card — it never expands

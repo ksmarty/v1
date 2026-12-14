@@ -1,10 +1,12 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { api } from '../api';
-import type { Project } from '../types';
+import type { Project, SystemPrompt } from '../types';
 import { errMsg } from '../utils';
-import { Field, Input, SaveRow, Section, Textarea } from './ui';
+import { Field, Input, SaveRow, Section, Select, Textarea } from './ui';
 
-type TogglePatch = Partial<Pick<Project, 'autoPush' | 'previewDisabled' | 'vercelMode' | 'githubTab'>>;
+type TogglePatch = Partial<
+  Pick<Project, 'autoPush' | 'previewDisabled' | 'vercelMode' | 'githubTab' | 'promptId'>
+>;
 
 // Per-project settings: name, preview command, and custom instructions that
 // are appended to the agent's system prompt for this project only.
@@ -26,6 +28,22 @@ export default function ProjectPane({
   const [saved, setSaved] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [toggleBusy, setToggleBusy] = useState(false);
+  const [prompts, setPrompts] = useState<SystemPrompt[]>([]);
+
+  // The prompt library is per account; a project may point at one of its
+  // entries, otherwise the account default runs.
+  useEffect(() => {
+    let live = true;
+    api
+      .getPrompts()
+      .then((lib) => {
+        if (live) setPrompts(lib.prompts ?? []);
+      })
+      .catch(() => undefined);
+    return () => {
+      live = false;
+    };
+  }, []);
 
   useEffect(() => {
     setName(project?.name ?? '');
@@ -35,7 +53,7 @@ export default function ProjectPane({
     setPreviewDisabled(project?.previewDisabled ?? false);
     setVercelMode(project?.vercelMode ?? 'auto');
     setGithubTab(project?.githubTab ?? 'auto');
-  }, [project?.id, project?.name, project?.previewCommand, project?.instructions, project?.autoPush, project?.previewDisabled, project?.vercelMode, project?.githubTab]);
+  }, [project?.id, project?.name, project?.previewCommand, project?.instructions, project?.promptId, project?.autoPush, project?.previewDisabled, project?.vercelMode, project?.githubTab]);
 
   // The Save button only covers the text fields above it.
   const saveText = async (e: FormEvent) => {
@@ -118,6 +136,26 @@ export default function ProjectPane({
           </form>
 
           <div className="mt-4 flex flex-col gap-3 border-t border-border pt-4">
+            <Field label="System prompt">
+              <Select
+                value={project?.promptId ?? ''}
+                disabled={toggleBusy}
+                onChange={(e) => void saveToggle({ promptId: e.target.value })}
+                className="max-w-[320px]"
+              >
+                <option value="">Inherit account default</option>
+                {prompts.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name}
+                  </option>
+                ))}
+              </Select>
+              <p className="mt-1 text-[11px] text-subtle">
+                {prompts.length === 0
+                  ? 'No prompts saved yet — add them in Settings → System prompts.'
+                  : 'Custom instructions above are appended to whichever prompt runs.'}
+              </p>
+            </Field>
             <Field label="Auto-push commits">
               <div className="grid w-full max-w-[200px] grid-cols-2 gap-1 rounded-lg border border-border bg-surface p-1">
                 {([false, true] as const).map((v) => (
