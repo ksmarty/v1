@@ -434,14 +434,26 @@ func TestGitOpEndToEnd(t *testing.T) {
 	run := func(cmd string) (string, error) {
 		return e.Execute(ctx, "git", `{"command":`+strconv.Quote(cmd)+`}`)
 	}
+	if err := os.WriteFile(filepath.Join(root, "README.md"), []byte("hello\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	if out, err := run("init -b main"); err != nil || !strings.Contains(out, "Initialized") {
 		t.Fatalf("git init failed: %v %q", err, out)
 	}
 	if out, err := run("add ."); err != nil || out == "" {
 		t.Fatalf("git add failed: %v %q", err, out)
 	}
-	if _, err := run("commit -m \"first\""); err != nil {
-		t.Fatalf("git commit failed: %v", err)
+	if out, err := run(`config user.name "Test User"`); err != nil || !strings.Contains(out, `"exitCode":0`) {
+		t.Fatalf("git config name failed: %v %s", err, out)
+	}
+	if out, err := run(`config user.email "test@example.com"`); err != nil || !strings.Contains(out, `"exitCode":0`) {
+		t.Fatalf("git config email failed: %v %s", err, out)
+	}
+	if out, err := run("commit -m \"first commit: quoted value\""); err != nil || !strings.Contains(out, `"exitCode":0`) {
+		t.Fatalf("git commit failed: %v %s", err, out)
+	}
+	if out, err := run("log -1 --pretty=%s"); err != nil || !strings.Contains(out, "first commit: quoted value") {
+		t.Fatalf("quoted commit message was split: %v %s", err, out)
 	}
 
 	bare := t.TempDir()
@@ -461,6 +473,25 @@ func TestGitOpEndToEnd(t *testing.T) {
 	}
 	if isGitRemoteOp("status") {
 		t.Fatal("status must not be treated as a remote op")
+	}
+}
+
+func TestSplitGitArgs(t *testing.T) {
+	got, err := splitGitArgs(`commit -m "first commit: quoted value" --author 'A B <a@b>'`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"commit", "-m", "first commit: quoted value", "--author", "A B <a@b>"}
+	if len(got) != len(want) {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("arg %d = %q, want %q", i, got[i], want[i])
+		}
+	}
+	if _, err := splitGitArgs(`commit -m "unterminated`); err == nil {
+		t.Fatal("expected error for unterminated quote")
 	}
 }
 

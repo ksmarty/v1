@@ -336,6 +336,14 @@ func (m *Manager) Start(projectID, dir, previewCommand string) (string, error) {
 	return url, nil
 }
 
+// Restart stops the existing preview process and starts it again, returning
+// its (possibly new) URL. Start alone is a no-op when the preview is already
+// running, which made the restart_preview tool misleading.
+func (m *Manager) Restart(projectID, dir, previewCommand string) (string, error) {
+	m.Stop(projectID)
+	return m.Start(projectID, dir, previewCommand)
+}
+
 // Stop stops a project's preview and removes it from the manager.
 func (m *Manager) Stop(projectID string) {
 	m.mu.Lock()

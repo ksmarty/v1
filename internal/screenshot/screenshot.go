@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/chromedp/cdproto/page"
 	"github.com/chromedp/chromedp"
 )
 
@@ -45,6 +46,23 @@ func ensureBrowser() (context.Context, error) {
 	return browser, startErr
 }
 
+// navigate starts a navigation without waiting for the load event. Next.js
+// dev servers can hold the initial document open while compiling, so waiting
+// for load used to time out and leave the screenshot tool stuck on the last
+// page; waiting for body readiness after the navigation command avoids that.
+func navigate(url string) chromedp.Action {
+	return chromedp.ActionFunc(func(ctx context.Context) error {
+		_, _, errorText, _, err := page.Navigate(url).Do(ctx)
+		if err != nil {
+			return err
+		}
+		if errorText != "" {
+			return fmt.Errorf("page load error: %s", errorText)
+		}
+		return nil
+	})
+}
+
 // Capture navigates to url in a fresh tab at 1280x800 and returns a PNG
 // screenshot of the viewport.
 func Capture(ctx context.Context, url string) ([]byte, error) {
@@ -61,7 +79,7 @@ func Capture(ctx context.Context, url string) ([]byte, error) {
 	var png []byte
 	if err := chromedp.Run(ctx,
 		chromedp.EmulateViewport(1280, 800),
-		chromedp.Navigate(url),
+		navigate(url),
 		chromedp.WaitReady("body", chromedp.ByQuery),
 		// SPA dev servers render asynchronously — give the app a moment to
 		// mount and run its first effects before shooting.
@@ -91,7 +109,7 @@ func RenderText(ctx context.Context, url string) (string, error) {
 	var html string
 	if err := chromedp.Run(ctx,
 		chromedp.EmulateViewport(1280, 800),
-		chromedp.Navigate(url),
+		navigate(url),
 		chromedp.WaitReady("body", chromedp.ByQuery),
 		chromedp.Sleep(2000*time.Millisecond),
 		chromedp.Evaluate(`document.documentElement.outerHTML`, &html),

@@ -6070,8 +6070,16 @@ export default function ChatPane({
     let cancelled = false;
     let timer: number | undefined;
     let sequence = 0;
+    const paused = () => document.hidden || navigator.onLine === false;
     const tick = async () => {
       if (cancelled) return;
+      if (paused()) {
+        if (timer !== undefined) {
+          window.clearTimeout(timer);
+          timer = undefined;
+        }
+        return;
+      }
       const own = ++sequence;
       // A foreground event invalidates an older in-flight tick. Only the
       // newest one may schedule the next poll, so visibility changes cannot
@@ -6147,7 +6155,7 @@ export default function ChatPane({
       } catch {
         // transient — try again on the next tick
       }
-      if (!cancelled && own === sequence) timer = window.setTimeout(tick, 3000);
+      if (!cancelled && own === sequence && !paused()) timer = window.setTimeout(tick, 3000);
     };
     void tick();
     const onVisible = () => {
@@ -6161,10 +6169,12 @@ export default function ChatPane({
       void tick();
     };
     document.addEventListener('visibilitychange', onVisible);
+    window.addEventListener('online', onVisible);
     return () => {
       cancelled = true;
       if (timer) window.clearTimeout(timer);
       document.removeEventListener('visibilitychange', onVisible);
+      window.removeEventListener('online', onVisible);
     };
   }, [projectId, sessionId, load, refreshQueue, streaming, resuming, pinBottom, modelOverride, providerOverride]);
 

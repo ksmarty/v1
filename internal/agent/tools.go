@@ -34,9 +34,10 @@ import (
 	"v1/internal/websearch"
 )
 
-// PreviewStarter starts (or restarts) a project's preview and returns its URL.
+// PreviewStarter starts or restarts a project's preview and returns its URL.
 type PreviewStarter interface {
 	Start(projectID, dir, previewCommand string) (string, error)
+	Restart(projectID, dir, previewCommand string) (string, error)
 }
 
 // maxVerifyOutput caps each verification step's captured output (the model
@@ -2312,7 +2313,7 @@ func (e *Executor) restartPreview() (string, error) {
 	if e.Previews == nil {
 		return "", fmt.Errorf("preview manager unavailable")
 	}
-	url, err := e.Previews.Start(e.ProjectID, e.Root, e.PreviewCommand)
+	url, err := e.Previews.Restart(e.ProjectID, e.Root, e.PreviewCommand)
 	if err != nil {
 		return "", err
 	}
@@ -2337,7 +2338,10 @@ func (e *Executor) gitOp(ctx context.Context, argsJSON string) (string, error) {
 	if cmdline == "" {
 		return "", fmt.Errorf("git: command is required, e.g. \"status\", \"add .\", \"commit -m …\"")
 	}
-	fields := strings.Fields(cmdline)
+	fields, err := splitGitArgs(cmdline)
+	if err != nil {
+		return "", fmt.Errorf("git: %w", err)
+	}
 	if fields[0] == "git" {
 		fields = fields[1:]
 	}
@@ -2376,6 +2380,65 @@ func (e *Executor) gitOp(ctx context.Context, argsJSON string) (string, error) {
 		}), nil
 	}
 	return toolResult(map[string]any{"exitCode": 0, "output": out.String()}), nil
+}
+
+// splitGitArgs splits a git command line into arguments while respecting
+// single/double quotes and backslash escapes, so commit messages keep their
+// wording instead of being torn apart by strings.Fields.
+func splitGitArgs(s string) ([]string, error) {
+	var args []string
+	var b strings.Builder
+	inWord := false
+	var quote rune
+	escaped := false
+	for _, r := range s {
+		if escaped {
+			b.WriteRune(r)
+			inWord = true
+			escaped = false
+			continue
+		}
+		if quote != 0 {
+			if r == quote {
+				quote = 0
+				continue
+			}
+			if quote == '"' && r == '\\' {
+				escaped = true
+				continue
+			}
+			b.WriteRune(r)
+			inWord = true
+			continue
+		}
+		switch r {
+		case '\'', '"':
+			quote = r
+			inWord = true
+		case '\\':
+			escaped = true
+			inWord = true
+		case ' ', '\t', '\n', '\r':
+			if inWord {
+				args = append(args, b.String())
+				b.Reset()
+				inWord = false
+			}
+		default:
+			b.WriteRune(r)
+			inWord = true
+		}
+	}
+	if escaped {
+		b.WriteRune('\\')
+	}
+	if quote != 0 {
+		return nil, fmt.Errorf("unterminated quote in command")
+	}
+	if inWord {
+		args = append(args, b.String())
+	}
+	return args, nil
 }
 
 // isGitRemoteOp reports whether the subcommand talks to a remote, where the
