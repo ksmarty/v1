@@ -9,6 +9,7 @@ import type {
   ChatMessage,
   ChatSession,
   ContextUsage,
+  Credential,
   DelegateTranscript,
   SystemPrompt,
   DeviceFlowPoll,
@@ -29,6 +30,7 @@ import type {
   MCPServerStatus,
   PermissionMode,
   PreviewStatus,
+  ProjectCredential,
   ProviderUsage,
   Project,
   Provider,
@@ -404,6 +406,16 @@ export const api = {
     }>('/api/prompts'),
   savePrompts: (body: { prompts: SystemPrompt[]; activeId: string; fallback?: string }) =>
     put<{ prompts: SystemPrompt[]; activeId: string; fallback: string }>('/api/prompts', body),
+
+  // Global credential store: secrets handed to agent commands as environment
+  // variables, never to model providers.
+  getCredentials: () => request<{ credentials: Credential[] }>('/api/credentials'),
+  saveCredentials: (credentials: Credential[]) =>
+    put<{ credentials: Credential[] }>('/api/credentials', { credentials }),
+  getProjectCredentials: (projectId: string) =>
+    request<{ credentials: ProjectCredential[] }>(`/api/projects/${projectId}/credentials`),
+  saveProjectCredentials: (projectId: string, toggles: Record<string, boolean>) =>
+    put<{ credentials: ProjectCredential[] }>(`/api/projects/${projectId}/credentials`, { toggles }),
   updateProject: (id: string, body: { name?: string; previewCommand?: string; instructions?: string; promptId?: string; repoUrl?: string; autoPush?: boolean; previewDisabled?: boolean; vercelEnabled?: boolean; vercelMode?: 'auto' | 'on' | 'off'; githubTab?: 'auto' | 'on' | 'off'; ephemeral?: boolean }) =>
     patch<Project>(`/api/projects/${id}`, body),
   deleteProject: (id: string) => request<void>(`/api/projects/${id}`, { method: 'DELETE' }),

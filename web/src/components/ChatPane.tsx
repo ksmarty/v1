@@ -107,6 +107,7 @@ import {
   IconChevronUp,
   IconCode,
   IconCompress,
+  IconCopy,
   IconDownload,
   IconExpand,
   IconFile,
@@ -4099,6 +4100,47 @@ function ErrorMessageCard({
   );
 }
 
+function CopyTurnSummaryButton({ text }: { text: string }) {
+  const [copied, setCopied] = useState(false);
+  useEffect(() => {
+    if (!copied) return;
+    const t = window.setTimeout(() => setCopied(false), 1500);
+    return () => window.clearTimeout(t);
+  }, [copied]);
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopied(true);
+    } catch {
+      // Fallback for browsers without the async clipboard API.
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      try {
+        document.execCommand('copy');
+        setCopied(true);
+      } catch {
+        // ignore
+      }
+      ta.remove();
+    }
+  };
+  return (
+    <button
+      type="button"
+      onClick={() => void copy()}
+      aria-label="Copy turn summary"
+      title={copied ? 'Copied' : 'Copy turn summary'}
+      className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-dim transition-colors hover:bg-border hover:text-text"
+    >
+      {copied ? <IconCheck className="h-3.5 w-3.5 text-emerald-500" /> : <IconCopy className="h-3.5 w-3.5" />}
+    </button>
+  );
+}
+
 const MessageRow = memo(function MessageRow({
   item,
   isLast,
@@ -4419,6 +4461,7 @@ const MessageRow = memo(function MessageRow({
       )}
       {persisted(item.key) && !streaming && isLast && (
         <div className="flex gap-1">
+          {item.content && <CopyTurnSummaryButton text={item.content} />}
           <button
             type="button"
             onClick={onRegenerate}

@@ -3,6 +3,8 @@ package agent
 import (
 	"os"
 	"strings"
+
+	"v1/internal/credentials"
 )
 
 // secretEnvNames are the environment variables v1 reads its own credentials
@@ -52,12 +54,38 @@ func childEnv() []string {
 // package would still stop it reaching a transcript, but there is no reason to
 // hand it out. The check is a word match, so `cd app && gh pr list` works; a gh
 // invoked indirectly, through a script of the user's own, is not authenticated.
-func commandEnv(cmdline, token string) []string {
+func commandEnv(cmdline, token string, extra ...string) []string {
 	env := childEnv()
-	if token == "" || !invokesGH(cmdline) {
-		return env
+	if token != "" && invokesGH(cmdline) {
+		env = append(env, "GH_TOKEN="+token, "GITHUB_TOKEN="+token)
 	}
-	return append(env, "GH_TOKEN="+token, "GITHUB_TOKEN="+token)
+	if len(extra) > 0 {
+		env = append(env, extra...)
+	}
+	return env
+}
+
+// credentialEnv renders the project's enabled credentials as KEY=VALUE pairs
+// for a child command's environment.
+func (e *Executor) credentialEnv() []string {
+	if len(e.Credentials) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(e.Credentials))
+	for _, c := range e.Credentials {
+		if c.Env == "" || c.Value == "" {
+			continue
+		}
+		out = append(out, c.Env+"="+c.Value)
+	}
+	return out
+}
+
+// credentialsFromList is a small helper for tests and callers that only need
+// the env slice.
+func credentialsFromList(list []credentials.Credential) []string {
+	e := &Executor{Credentials: list}
+	return e.credentialEnv()
 }
 
 func invokesGH(cmdline string) bool {

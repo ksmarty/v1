@@ -17,8 +17,10 @@ import (
 	"time"
 
 	"v1/internal/agent"
+	"v1/internal/credentials"
 	"v1/internal/gitops"
 	"v1/internal/llm"
+	"v1/internal/sanitize"
 	"v1/internal/screenshot"
 	"v1/internal/store"
 )
@@ -691,6 +693,11 @@ func (s *Server) streamChatTurn(w http.ResponseWriter, r *http.Request, p *store
 	params.SystemPrompt = s.systemPromptForProject(userID, p)
 	params.ToonEnabled = s.toonEnabled(userID)
 	params.DisabledTools = s.disabledTools(userID)
+	allCredentials := s.credentialsFor(userID)
+	for _, c := range allCredentials {
+		sanitize.AddSecret(c.Value)
+	}
+	params.Credentials = credentials.Enabled(allCredentials, p.CredentialToggles)
 	params.ApprovalMode = s.permissionMode(userID)
 	params.WebSearchKey = s.langSearchKey(userID)
 	params.SoftTimeout, params.HardTimeout = s.turnTimeouts(userID)
@@ -774,6 +781,7 @@ func (s *Server) streamChatTurn(w http.ResponseWriter, r *http.Request, p *store
 		Store:         s.st,
 		MCP:           s.mcp,
 		GithubToken:   s.githubToken(userID),
+		Credentials:   params.Credentials,
 		WebSearchKey:  params.WebSearchKey,
 		EmbedConfig:   params.EmbedConfig,
 		Perm:          &turnPerm{s: s, emit: emit, userID: userID},

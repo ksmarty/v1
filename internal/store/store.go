@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"v1/internal/credentials"
 	"v1/internal/sanitize"
 
 	_ "modernc.org/sqlite"
@@ -341,6 +342,9 @@ CREATE TABLE pending_asks_v2 (
 		// the project has a vercel.json, the same auto contract the GitHub tab
 		// has with the repo URL.
 		"vercel_mode": "ALTER TABLE projects ADD COLUMN vercel_mode TEXT",
+		// JSON map of credential id -> enabled, overriding the global
+		// auto-enable default for this project.
+		"credential_toggles": "ALTER TABLE projects ADD COLUMN credential_toggles TEXT",
 	}); err != nil {
 		return err
 	}
@@ -1007,8 +1011,11 @@ type Project struct {
 	// from the dashboard without deleting its data.
 	Ephemeral bool
 	Archived  bool
-	CreatedAt int64
-	UpdatedAt int64
+	// CredentialToggles overrides the global auto-enable default per credential
+	// id for this project.
+	CredentialToggles map[string]bool
+	CreatedAt         int64
+	UpdatedAt         int64
 }
 
 // CreateProject inserts a project, stamping created_at/updated_at.
@@ -1016,9 +1023,10 @@ func (s *Store) CreateProject(p *Project) error {
 	t := now()
 	p.CreatedAt = t
 	p.UpdatedAt = t
-	_, err := s.db.Exec(`INSERT INTO projects (id, name, path, repo_url, preview_command, instructions, owner_id, auto_push, preview_disabled, vercel_enabled, github_tab, vercel_project, ephemeral, prompt_id, created_at, updated_at)
-		VALUES (?, ?, ?, NULLIF(?, ''), NULLIF(?, ''), NULLIF(?, ''), NULLIF(?, ''), ?, ?, ?, NULLIF(?, ''), ?, ?, NULLIF(?, ''), ?, ?)`,
-		p.ID, p.Name, p.Path, p.RepoURL, p.PreviewCommand, p.Instructions, p.OwnerID, boolInt(p.AutoPush), boolInt(p.PreviewDisabled), boolInt(p.VercelEnabled), p.GitHubTab, p.VercelProject, boolInt(p.Ephemeral), p.PromptID, p.CreatedAt, p.UpdatedAt)
+	toggles, _ := credentials.EncodeToggles(p.CredentialToggles)
+	_, err := s.db.Exec(`INSERT INTO projects (id, name, path, repo_url, preview_command, instructions, owner_id, auto_push, preview_disabled, vercel_enabled, github_tab, vercel_project, ephemeral, prompt_id, credential_toggles, created_at, updated_at)
+		VALUES (?, ?, ?, NULLIF(?, ''), NULLIF(?, ''), NULLIF(?, ''), NULLIF(?, ''), ?, ?, ?, NULLIF(?, ''), ?, ?, NULLIF(?, ''), NULLIF(?, ''), ?, ?)`,
+		p.ID, p.Name, p.Path, p.RepoURL, p.PreviewCommand, p.Instructions, p.OwnerID, boolInt(p.AutoPush), boolInt(p.PreviewDisabled), boolInt(p.VercelEnabled), p.GitHubTab, p.VercelProject, boolInt(p.Ephemeral), p.PromptID, toggles, p.CreatedAt, p.UpdatedAt)
 	return err
 }
 
@@ -1028,15 +1036,16 @@ type scanner interface {
 
 func scanProject(row scanner) (*Project, error) {
 	var p Project
-	var repoURL, previewCmd, instructions, promptID, ownerID, githubTab, vercelProject, vercelMode sql.NullString
+	var repoURL, previewCmd, instructions, promptID, ownerID, githubTab, vercelProject, vercelMode, credentialToggles sql.NullString
 	var autoPush, previewDisabled, vercelEnabled, ephemeral, archived int
-	if err := row.Scan(&p.ID, &p.Name, &p.Path, &repoURL, &previewCmd, &instructions, &ownerID, &autoPush, &previewDisabled, &vercelEnabled, &githubTab, &vercelProject, &vercelMode, &ephemeral, &archived, &p.CreatedAt, &p.UpdatedAt, &promptID); err != nil {
+	if err := row.Scan(&p.ID, &p.Name, &p.Path, &repoURL, &previewCmd, &instructions, &ownerID, &autoPush, &previewDisabled, &vercelEnabled, &githubTab, &vercelProject, &vercelMode, &ephemeral, &archived, &p.CreatedAt, &p.UpdatedAt, &promptID, &credentialToggles); err != nil {
 		return nil, err
 	}
 	p.RepoURL = repoURL.String
 	p.PreviewCommand = previewCmd.String
 	p.Instructions = instructions.String
 	p.PromptID = promptID.String
+	p.CredentialToggles = credentials.ParseToggles(credentialToggles.String)
 	p.OwnerID = ownerID.String
 	p.AutoPush = autoPush != 0
 	p.PreviewDisabled = previewDisabled != 0
@@ -1049,7 +1058,7 @@ func scanProject(row scanner) (*Project, error) {
 	return &p, nil
 }
 
-const projectCols = `id, name, path, repo_url, preview_command, instructions, owner_id, auto_push, preview_disabled, vercel_enabled, github_tab, vercel_project, vercel_mode, ephemeral, archived, created_at, updated_at, prompt_id`
+const projectCols = `id, name, path, repo_url, preview_command, instructions, owner_id, auto_push, preview_disabled, vercel_enabled, github_tab, vercel_project, vercel_mode, ephemeral, archived, created_at, updated_at, prompt_id, credential_toggles`
 
 // UpdateProjectAutoPush toggles the per-project auto-push flag.
 func (s *Store) UpdateProjectAutoPush(id string, autoPush bool) error {
@@ -1073,6 +1082,17 @@ func (s *Store) UpdateProjectVercelEnabled(id string, enabled bool) error {
 // once its Git repository has been imported there.
 func (s *Store) SetProjectVercelProject(id, name string) error {
 	_, err := s.db.Exec(`UPDATE projects SET vercel_project = ?, updated_at = ? WHERE id = ?`, name, now(), id)
+	return err
+}
+
+// UpdateProjectCredentialToggles stores the project's per-credential enable
+// overrides.
+func (s *Store) UpdateProjectCredentialToggles(id string, toggles map[string]bool) error {
+	raw, err := credentials.EncodeToggles(toggles)
+	if err != nil {
+		return err
+	}
+	_, err = s.db.Exec(`UPDATE projects SET credential_toggles = NULLIF(?, ''), updated_at = ? WHERE id = ?`, raw, now(), id)
 	return err
 }
 

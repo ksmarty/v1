@@ -94,7 +94,7 @@ func NewBackgroundManager(token string) *BackgroundManager {
 
 // Start launches the command detached in dir. notify runs on completion
 // (typically to persist the result message). Returns the job id.
-func (m *BackgroundManager) Start(dir, command string, timeout time.Duration, sessionID string, notify func(*BackgroundJob)) (string, error) {
+func (m *BackgroundManager) Start(dir, command string, timeout time.Duration, sessionID string, notify func(*BackgroundJob), extraEnv ...string) (string, error) {
 	job := &BackgroundJob{
 		ID:        store.NewID(),
 		Command:   command,
@@ -105,7 +105,7 @@ func (m *BackgroundManager) Start(dir, command string, timeout time.Duration, se
 	}
 	cmd := exec.Command("sh", "-c", command)
 	cmd.Dir = dir
-	cmd.Env = commandEnv(command, m.token)
+	cmd.Env = commandEnv(command, m.token, extraEnv...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	out := &limitWriter{max: backgroundOutputCap}
 	cmd.Stdout = out

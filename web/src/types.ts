@@ -260,6 +260,25 @@ export interface SystemPrompt {
   content: string;
 }
 
+/** One global credential in the user's credential store. */
+export interface Credential {
+  id: string;
+  name: string;
+  /** Secret value (present in the Settings editor; omitted in project metadata). */
+  value?: string;
+  env: string;
+  autoEnabled: boolean;
+}
+
+/** A credential's metadata and effective state in one project (never its value). */
+export interface ProjectCredential {
+  id: string;
+  name: string;
+  env: string;
+  autoEnabled: boolean;
+  enabled: boolean;
+}
+
 export interface Project {
   id: string;
   name: string;

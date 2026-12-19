@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"v1/internal/credentials"
 	"v1/internal/embed"
 	"v1/internal/llm"
 	"v1/internal/store"
@@ -177,6 +178,9 @@ func (p ChatParams) ToolSet() []llm.Tool {
 	if p.Exec != nil && p.Exec.Vercel != nil {
 		all = append(all, vercelDeployTool, vercelStatusTool)
 	}
+	if len(p.Credentials) > 0 {
+		all = append(all, credentialsTool)
+	}
 	if len(p.ExtraTools) > 0 {
 		all = append(all, p.ExtraTools...)
 	}
@@ -235,6 +239,9 @@ type ChatParams struct {
 	// compactionNoted records that this turn already wrote its compaction
 	// notice, so a retried request does not add a second identical row.
 	compactionNoted bool
+	// Credentials are the project's enabled credential names/env vars. Only the
+	// metadata travels with the turn; values are injected into command environments.
+	Credentials []credentials.Credential
 	// DisabledTools are builtin tool names the user turned off in Settings;
 	// they are neither advertised to the model nor executable.
 	DisabledTools map[string]bool
@@ -440,6 +447,7 @@ func (p ChatParams) PrepareExecutor() {
 		p.Emit(ChatEvent{Type: "background_started", Text: id})
 	}
 	p.Exec.SessionID = p.SessionID
+	p.Exec.Credentials = p.Credentials
 }
 
 func RunChat(ctx context.Context, p ChatParams) (*TurnResult, error) {
@@ -1017,6 +1025,18 @@ var verifyProjectTool = llm.Tool{
 	Function: llm.ToolFunction{
 		Name:        "verify_project",
 		Description: "Run the verification pipeline over the project after a batch of code changes: installs dependencies when the manifest changed, runs the project's lint/typecheck/build/test scripts (node/go/python detected), scans sources for leaked credentials, and health-checks the live preview. Returns {ok, projectType, steps, errors, suggestions}. Call it after writing or editing code and before declaring the work done; fix failed steps and re-run (up to 3 attempts), then stop and report the blocker if it still fails.",
+		Parameters: map[string]any{
+			"type":       "object",
+			"properties": map[string]any{},
+		},
+	},
+}
+
+var credentialsTool = llm.Tool{
+	Type: "function",
+	Function: llm.ToolFunction{
+		Name:        "credentials",
+		Description: "List the credential names and environment variable names enabled for this project. The values are never shown to you; use the listed environment variables in run_command/run_command_background, for example `$API_KEY`, and let the shell expand them. A command's output still passes through redaction before it reaches you, so never echo a secret value deliberately.",
 		Parameters: map[string]any{
 			"type":       "object",
 			"properties": map[string]any{},

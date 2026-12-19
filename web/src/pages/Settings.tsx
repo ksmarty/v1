@@ -11,6 +11,7 @@ import type {
   Provider,
   ProviderModel,
   SystemPrompt,
+  Credential,
   ToolExposure,
 } from '../types';
 import {
@@ -99,6 +100,7 @@ import ToolSettings, { type ToolsTab } from '../components/ToolSettings';
 
 const NAV = [
   { id: 'llm', label: 'LLM & providers', icon: <IconModel className="h-4 w-4" /> },
+  { id: 'credentials', label: 'Credentials', icon: <IconKey className="h-4 w-4" /> },
   { id: 'tools', label: 'Tools & permissions', icon: <IconWrench className="h-4 w-4" /> },
   { id: 'notifications', label: 'Notifications', icon: <IconAlert className="h-4 w-4" /> },
   { id: 'github', label: 'GitHub', icon: <IconGitHub className="h-4 w-4" /> },
@@ -1635,6 +1637,7 @@ const CHAT_TAB_META: Record<ChatTab, { label: string; icon: ReactNode }> = {
   files: { label: 'Files', icon: <IconFolder className="h-4 w-4" /> },
   terminal: { label: 'Terminal', icon: <IconTerminal className="h-4 w-4" /> },
   git: { label: 'Git', icon: <IconGitBranch className="h-4 w-4" /> },
+  credentials: { label: 'Credentials', icon: <IconKey className="h-4 w-4" /> },
   memories: { label: 'Memories', icon: <IconBrain className="h-4 w-4" /> },
   github: { label: 'GitHub', icon: <IconGitHub className="h-4 w-4" /> },
   project: { label: 'Project', icon: <IconSettings className="h-4 w-4" /> },
@@ -1995,6 +1998,235 @@ function ComposerButtonsControl() {
         </>
       )}
     </div>
+  );
+}
+
+
+function CredentialsSettings() {
+  const [credentials, setCredentials] = useState<Credential[]>([]);
+  const [loaded, setLoaded] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [editing, setEditing] = useState<'new' | number | null>(null);
+  const [draftName, setDraftName] = useState('');
+  const [draftValue, setDraftValue] = useState('');
+  const [draftAuto, setDraftAuto] = useState(false);
+
+  useEffect(() => {
+    api
+      .getCredentials()
+      .then((r) => {
+        setCredentials(r.credentials ?? []);
+        setLoaded(true);
+      })
+      .catch(() => setLoaded(true));
+  }, []);
+
+  const persist = async (next: Credential[]): Promise<boolean> => {
+    setSaving(true);
+    setError(null);
+    try {
+      const saved = await api.saveCredentials(next);
+      setCredentials(saved.credentials ?? []);
+      return true;
+    } catch (err) {
+      setError(errMsg(err));
+      return false;
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const openEditor = (which: 'new' | number) => {
+    setError(null);
+    if (which === 'new') {
+      setDraftName('');
+      setDraftValue('');
+      setDraftAuto(false);
+    } else {
+      const c = credentials[which];
+      if (!c) return;
+      setDraftName(c.name);
+      setDraftValue(c.value ?? '');
+      setDraftAuto(c.autoEnabled);
+    }
+    setEditing(which);
+  };
+
+  const canSave =
+    draftName.trim() !== '' && draftValue.trim() !== '' && (editing === 'new' || editing !== null);
+  const dirty =
+    editing !== null &&
+    (editing === 'new'
+      ? draftName.trim() !== '' || draftValue.trim() !== '' || draftAuto
+      : (() => {
+          const c = credentials[editing];
+          return (
+            !!c &&
+            (draftName.trim() !== c.name ||
+              draftValue !== (c.value ?? '') ||
+              draftAuto !== c.autoEnabled)
+          );
+        })());
+
+  const saveModal = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!canSave || editing === null) return;
+    const next =
+      editing === 'new'
+        ? [...credentials, { id: '', name: draftName.trim(), value: draftValue, env: '', autoEnabled: draftAuto }]
+        : credentials.map((c, i) =>
+            i === editing
+              ? { ...c, name: draftName.trim(), value: draftValue, autoEnabled: draftAuto }
+              : c,
+          );
+    if (await persist(next)) {
+      toast('Saved');
+      setEditing(null);
+    }
+  };
+
+  const removeAt = (index: number) => {
+    const next = credentials.filter((_, i) => i !== index);
+    void persist(next);
+  };
+
+  const toggleAuto = (index: number, on: boolean) => {
+    const next = credentials.map((c, i) => (i === index ? { ...c, autoEnabled: on } : c));
+    void persist(next);
+  };
+
+  return (
+    <Section
+      id="sec-credentials"
+      title="Credentials"
+      description="Secrets for your agents. Values are injected into agent commands as environment variables and never sent to model providers. Each credential can auto-enable in all projects, or be toggled per project in the project's Credentials tab."
+    >
+      {!loaded ? (
+        <p className="text-xs text-subtle">Loading…</p>
+      ) : credentials.length === 0 ? (
+        <p className="text-xs text-subtle">
+          No credentials yet. Add one and enable it here or per project.
+        </p>
+      ) : (
+        <ul className="flex flex-col gap-1.5">
+          {credentials.map((c, i) => (
+            <li
+              key={c.id || `c${i}`}
+              className="flex items-center gap-3 rounded-lg border border-border bg-surface px-3 py-2"
+            >
+              <IconKey className="h-4 w-4 shrink-0 text-dim" />
+              <div className="min-w-0 flex-1">
+                <div className="flex min-w-0 items-center gap-2">
+                  <span className="truncate text-sm font-medium text-text">{c.name}</span>
+                  {c.autoEnabled && (
+                    <span className="shrink-0 rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] font-medium text-emerald-300">
+                      all projects
+                    </span>
+                  )}
+                </div>
+                <p className="truncate text-xs text-subtle">
+                  <code>{c.env}</code> · value set
+                </p>
+              </div>
+              <label
+                className="flex shrink-0 cursor-pointer items-center gap-1.5 text-[11px] text-subtle"
+                title="Auto-enable this credential in all projects"
+              >
+                <input
+                  type="checkbox"
+                  checked={c.autoEnabled}
+                  disabled={saving}
+                  onChange={(e) => toggleAuto(i, e.target.checked)}
+                  className="h-3.5 w-3.5 accent-[var(--v1-accent)]"
+                />
+                All
+              </label>
+              <button
+                type="button"
+                onClick={() => openEditor(i)}
+                title="Edit credential"
+                aria-label="Edit credential"
+                className="shrink-0 rounded-md p-1.5 text-dim transition-colors hover:bg-border hover:text-text"
+              >
+                <IconPencil className="h-3.5 w-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => removeAt(i)}
+                disabled={saving}
+                title="Delete credential"
+                aria-label="Delete credential"
+                className="shrink-0 rounded-md p-1.5 text-dim transition-colors hover:bg-border hover:text-text disabled:opacity-40"
+              >
+                <IconTrash className="h-3.5 w-3.5" />
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+      <div className="mt-3 flex flex-col gap-2">
+        <div>
+          <Button type="button" variant="outline" onClick={() => openEditor('new')}>
+            <IconPlus className="h-4 w-4" /> Add credential
+          </Button>
+        </div>
+        {error && editing === null && <ErrorBox message={error} />}
+      </div>
+
+      <Dialog
+        open={editing !== null}
+        onClose={() => setEditing(null)}
+        title={editing === 'new' ? 'New credential' : 'Edit credential'}
+        wide
+      >
+        <form onSubmit={(e) => void saveModal(e)} className="flex flex-col gap-3">
+          <Field label="Name">
+            <Input
+              value={draftName}
+              onChange={(e) => setDraftName(e.target.value)}
+              placeholder="e.g. GitHub token"
+              autoComplete="off"
+            />
+          </Field>
+          <Field label="Secret value">
+            <Input
+              type="password"
+              value={draftValue}
+              onChange={(e) => setDraftValue(e.target.value)}
+              placeholder="Paste the secret"
+              autoComplete="new-password"
+              data-1p-ignore
+              data-lpignore="true"
+            />
+          </Field>
+          <label className="flex items-start gap-2 text-xs text-subtle">
+            <input
+              type="checkbox"
+              checked={draftAuto}
+              onChange={(e) => setDraftAuto(e.target.checked)}
+              className="mt-0.5 h-3.5 w-3.5 accent-[var(--v1-accent)]"
+            />
+            <span>
+              Auto-enable in all projects (default off). You can still turn it off for an
+              individual project.
+            </span>
+          </label>
+          <p className="text-[11px] text-faint">
+            The agent sees the name and environment variable, never the value. Commands get
+            <code className="mx-1">{'{ENV}'}</code> in their environment; output is redacted
+            before it reaches the model.
+          </p>
+          <SaveRow
+            saving={saving}
+            saved={false}
+            error={error}
+            pulse={dirty}
+            disabled={!canSave}
+          />
+        </form>
+      </Dialog>
+    </Section>
   );
 }
 
@@ -3435,6 +3667,10 @@ export default function Settings() {
             <ClearCacheControl />
           </div>
         </Section>
+            </div>
+
+            <div className={page === 'credentials' ? 'flex flex-col gap-4' : 'hidden'}>
+              <CredentialsSettings />
             </div>
 
             <div className={page === 'github' ? '' : 'hidden'}>

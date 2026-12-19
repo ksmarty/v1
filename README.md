@@ -11,6 +11,7 @@ A self-hosted [v0](https://v0.dev) clone: chat with an AI and it builds real web
 - **Terminal** — a real shell inside the container, from the browser.
 - **GitHub integration** — import existing repos, or create and push new ones.
 - **Your models** — provider selector for any OpenAI-compatible endpoint (models.dev catalog, same data opencode/pi use).
+- **Agent credentials** — keep secrets in a per-user credential store; enable them per project (or auto-enable globally) and the agent's commands receive them as environment variables without their values ever being sent to the model provider.
 - **Your look** — 17 [Happy Hues](https://www.happyhues.co) themes plus a chat-left/chat-right layout toggle (Settings → Appearance; per-device).
 
 ## Quickstart
@@ -201,7 +202,7 @@ v1 is multi-user: each person gets their own account, settings and projects.
   Projects, chat history, memories and todos are per-owner; previews,
   terminals and agent runs are scoped to the project.
 - **Settings are per-user** — LLM providers and keys, GitHub/Vercel tokens,
-  thinking defaults and permission modes are
+  agent credentials, thinking defaults and permission modes are
   personal. Anything a user hasn't set falls back to the shared/global value
   (or the environment). Instance-level configuration (OAuth app credentials,
   MCP servers, skills) is shared. The base system prompt is built into the app

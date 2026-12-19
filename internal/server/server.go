@@ -192,6 +192,8 @@ func (s *Server) routes(m *http.ServeMux) {
 	m.HandleFunc("PUT /api/settings", s.handlePutSettings)
 	m.HandleFunc("GET /api/prompts", s.handleGetPrompts)
 	m.HandleFunc("PUT /api/prompts", s.handleSavePrompts)
+	m.HandleFunc("GET /api/credentials", s.handleGetCredentials)
+	m.HandleFunc("PUT /api/credentials", s.handleSaveCredentials)
 	m.HandleFunc("POST /api/settings/test-llm", s.handleTestLLM)
 	m.HandleFunc("POST /api/settings/test-embedding", s.handleTestEmbedding)
 
@@ -211,6 +213,8 @@ func (s *Server) routes(m *http.ServeMux) {
 	m.HandleFunc("GET /api/projects/{id}", s.handleGetProject)
 	m.HandleFunc("PATCH /api/projects/{id}", s.handleUpdateProject)
 	m.HandleFunc("DELETE /api/projects/{id}", s.handleDeleteProject)
+	m.HandleFunc("GET /api/projects/{id}/credentials", s.handleGetProjectCredentials)
+	m.HandleFunc("PUT /api/projects/{id}/credentials", s.handleSaveProjectCredentials)
 	m.HandleFunc("POST /api/projects/{id}/archive", s.handleArchiveProject)
 	m.HandleFunc("POST /api/projects/{id}/unarchive", s.handleUnarchiveProject)
 

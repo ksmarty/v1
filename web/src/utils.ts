@@ -231,7 +231,7 @@ export function isStandalone(): boolean {
 
 // Project-view tabs: which tabs appear in the chat/files/terminal bar and in
 // what order (Settings → Appearance → Chat tabs).
-export type ChatTab = 'chat' | 'files' | 'terminal' | 'git' | 'memories' | 'github' | 'project';
+export type ChatTab = 'chat' | 'files' | 'terminal' | 'git' | 'credentials' | 'memories' | 'github' | 'project';
 
 export type ChatTabLayout = {
   /** Tabs shown in the bar, in display order. */
@@ -242,7 +242,7 @@ export type ChatTabLayout = {
 
 const CHAT_TABS_KEY = 'v1.chatTabs';
 
-const CHAT_TAB_IDS: ChatTab[] = ['chat', 'files', 'terminal', 'git', 'memories', 'github', 'project'];
+const CHAT_TAB_IDS: ChatTab[] = ['chat', 'files', 'terminal', 'git', 'credentials', 'memories', 'github', 'project'];
 
 export function getChatTabLayout(): ChatTabLayout {
   try {
@@ -253,10 +253,14 @@ export function getChatTabLayout(): ChatTabLayout {
     const known = (x: unknown): x is ChatTab =>
       typeof x === 'string' && (CHAT_TAB_IDS as string[]).includes(x);
     if (v && Array.isArray(v.order)) {
-      return {
-        order: v.order.filter(known),
-        hidden: Array.isArray(v.hidden) ? v.hidden.filter(known) : [],
-      };
+      const order = v.order.filter(known);
+      // A tab added after the layout was saved still appears (visible, at the
+      // end) instead of being silently dropped for existing users.
+      for (const id of CHAT_TAB_IDS) {
+        if (!order.includes(id)) order.push(id);
+      }
+      const hidden = Array.isArray(v.hidden) ? v.hidden.filter(known) : [];
+      return { order, hidden };
     }
   } catch {
     // ignore

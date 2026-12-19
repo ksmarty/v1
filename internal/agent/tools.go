@@ -25,6 +25,7 @@ import (
 
 	"golang.org/x/net/html"
 
+	"v1/internal/credentials"
 	"v1/internal/embed"
 	"v1/internal/llm"
 	"v1/internal/mcp"
@@ -94,6 +95,9 @@ type Executor struct {
 	MCP             *mcp.Manager // optional: namespaced mcp_<server>_<tool> tools
 	Perm            Resolver     // optional: gates tool calls via allow/deny/ask
 	PlanMode        bool         // read-only planning turn: state-changing tools refused
+	// Credentials are the project's enabled credentials, passed to child
+	// command environments and listed (names/env only) by the credentials tool.
+	Credentials []credentials.Credential
 	// DisabledTools are builtin tool names turned off in Settings; calls are
 	// refused even if the model somehow sends one.
 	DisabledTools map[string]bool
@@ -413,6 +417,8 @@ func (e *Executor) execute(ctx context.Context, name, argsJSON string) (string, 
 		return e.vercelStatus(ctx)
 	case "run_command":
 		return e.runCommand(ctx, argsJSON)
+	case "credentials":
+		return e.credentialsTool()
 	case "git":
 		return e.gitOp(ctx, argsJSON)
 	case "run_container":
@@ -455,6 +461,19 @@ func (e *Executor) execute(ctx context.Context, name, argsJSON string) (string, 
 		}
 		return "", fmt.Errorf("unknown tool %q", name)
 	}
+}
+
+// credentialsTool lists the enabled credentials by name and environment
+// variable only; values never enter the tool result or a provider request.
+func (e *Executor) credentialsTool() (string, error) {
+	items := make([]map[string]string, 0, len(e.Credentials))
+	for _, c := range e.Credentials {
+		if c.Env == "" || c.Value == "" {
+			continue
+		}
+		items = append(items, map[string]string{"name": c.Name, "env": c.Env})
+	}
+	return toolResult(map[string]any{"credentials": items}), nil
 }
 
 // screenshotApp captures the current app preview; the image travels to the
@@ -1264,7 +1283,7 @@ func (e *Executor) runCommandBackground(ctx context.Context, argsJSON string) (s
 			timeout = 3600 * time.Second
 		}
 	}
-	id, err := e.Background.Start(e.Root, args.Command, timeout, e.SessionID, e.BackgroundNotify)
+	id, err := e.Background.Start(e.Root, args.Command, timeout, e.SessionID, e.BackgroundNotify, e.credentialEnv()...)
 	if err != nil {
 		return "", err
 	}
@@ -2242,7 +2261,7 @@ func (e *Executor) runCommand(ctx context.Context, argsJSON string) (string, err
 	cmdLine := args.Command
 	cmd := exec.Command("sh", "-c", cmdLine)
 	cmd.Dir = e.Root
-	cmd.Env = commandEnv(cmdLine, e.GithubToken)
+	cmd.Env = commandEnv(cmdLine, e.GithubToken, e.credentialEnv()...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	out := &limitWriter{max: 512 * 1024}
 	cmd.Stdout = out
@@ -2611,7 +2630,7 @@ func (e *Executor) runVerifyCmd(ctx context.Context, name, cmdline string, timeo
 	defer cancel()
 	cmd := exec.CommandContext(cctx, "sh", "-c", cmdline)
 	cmd.Dir = e.Root
-	cmd.Env = childEnv()
+	cmd.Env = append(childEnv(), e.credentialEnv()...)
 	out := &limitWriter{max: maxVerifyOutput}
 	cmd.Stdout = out
 	cmd.Stderr = out
@@ -2910,6 +2929,7 @@ func (e *Executor) runContainer(ctx context.Context, argsJSON string) (string, e
 	defer cancel()
 	cmd := exec.CommandContext(execCtx, cli, fields...)
 	cmd.Dir = e.Root
+	cmd.Env = append(childEnv(), e.credentialEnv()...)
 	var out bytes.Buffer
 	cmd.Stdout = &out
 	cmd.Stderr = &out
