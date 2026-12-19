@@ -31,6 +31,7 @@ import type {
   PermissionMode,
   PreviewStatus,
   ProjectCredential,
+  ProjectCredentialInput,
   ProviderUsage,
   Project,
   Provider,
@@ -414,8 +415,11 @@ export const api = {
     put<{ credentials: Credential[] }>('/api/credentials', { credentials }),
   getProjectCredentials: (projectId: string) =>
     request<{ credentials: ProjectCredential[] }>(`/api/projects/${projectId}/credentials`),
-  saveProjectCredentials: (projectId: string, toggles: Record<string, boolean>) =>
-    put<{ credentials: ProjectCredential[] }>(`/api/projects/${projectId}/credentials`, { toggles }),
+  saveProjectCredentials: (
+    projectId: string,
+    body: { toggles?: Record<string, boolean>; credentials?: ProjectCredentialInput[] },
+  ) =>
+    put<{ credentials: ProjectCredential[] }>(`/api/projects/${projectId}/credentials`, body),
   updateProject: (id: string, body: { name?: string; previewCommand?: string; instructions?: string; promptId?: string; repoUrl?: string; autoPush?: boolean; previewDisabled?: boolean; vercelEnabled?: boolean; vercelMode?: 'auto' | 'on' | 'off'; githubTab?: 'auto' | 'on' | 'off'; ephemeral?: boolean }) =>
     patch<Project>(`/api/projects/${id}`, body),
   deleteProject: (id: string) => request<void>(`/api/projects/${id}`, { method: 'DELETE' }),

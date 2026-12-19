@@ -345,6 +345,9 @@ CREATE TABLE pending_asks_v2 (
 		// JSON map of credential id -> enabled, overriding the global
 		// auto-enable default for this project.
 		"credential_toggles": "ALTER TABLE projects ADD COLUMN credential_toggles TEXT",
+		// JSON array of project-scoped credentials (secrets local to this
+		// project), separate from the user's global credential library.
+		"project_credentials": "ALTER TABLE projects ADD COLUMN project_credentials TEXT",
 	}); err != nil {
 		return err
 	}
@@ -1014,8 +1017,11 @@ type Project struct {
 	// CredentialToggles overrides the global auto-enable default per credential
 	// id for this project.
 	CredentialToggles map[string]bool
-	CreatedAt         int64
-	UpdatedAt         int64
+	// Credentials are secrets created inside this project, not in the global
+	// library. Their values are never included in API metadata responses.
+	Credentials []credentials.Credential
+	CreatedAt   int64
+	UpdatedAt   int64
 }
 
 // CreateProject inserts a project, stamping created_at/updated_at.
@@ -1036,9 +1042,9 @@ type scanner interface {
 
 func scanProject(row scanner) (*Project, error) {
 	var p Project
-	var repoURL, previewCmd, instructions, promptID, ownerID, githubTab, vercelProject, vercelMode, credentialToggles sql.NullString
+	var repoURL, previewCmd, instructions, promptID, ownerID, githubTab, vercelProject, vercelMode, credentialToggles, projectCredentials sql.NullString
 	var autoPush, previewDisabled, vercelEnabled, ephemeral, archived int
-	if err := row.Scan(&p.ID, &p.Name, &p.Path, &repoURL, &previewCmd, &instructions, &ownerID, &autoPush, &previewDisabled, &vercelEnabled, &githubTab, &vercelProject, &vercelMode, &ephemeral, &archived, &p.CreatedAt, &p.UpdatedAt, &promptID, &credentialToggles); err != nil {
+	if err := row.Scan(&p.ID, &p.Name, &p.Path, &repoURL, &previewCmd, &instructions, &ownerID, &autoPush, &previewDisabled, &vercelEnabled, &githubTab, &vercelProject, &vercelMode, &ephemeral, &archived, &p.CreatedAt, &p.UpdatedAt, &promptID, &credentialToggles, &projectCredentials); err != nil {
 		return nil, err
 	}
 	p.RepoURL = repoURL.String
@@ -1046,6 +1052,7 @@ func scanProject(row scanner) (*Project, error) {
 	p.Instructions = instructions.String
 	p.PromptID = promptID.String
 	p.CredentialToggles = credentials.ParseToggles(credentialToggles.String)
+	p.Credentials = credentials.Parse(projectCredentials.String)
 	p.OwnerID = ownerID.String
 	p.AutoPush = autoPush != 0
 	p.PreviewDisabled = previewDisabled != 0
@@ -1058,7 +1065,7 @@ func scanProject(row scanner) (*Project, error) {
 	return &p, nil
 }
 
-const projectCols = `id, name, path, repo_url, preview_command, instructions, owner_id, auto_push, preview_disabled, vercel_enabled, github_tab, vercel_project, vercel_mode, ephemeral, archived, created_at, updated_at, prompt_id, credential_toggles`
+const projectCols = `id, name, path, repo_url, preview_command, instructions, owner_id, auto_push, preview_disabled, vercel_enabled, github_tab, vercel_project, vercel_mode, ephemeral, archived, created_at, updated_at, prompt_id, credential_toggles, project_credentials`
 
 // UpdateProjectAutoPush toggles the per-project auto-push flag.
 func (s *Store) UpdateProjectAutoPush(id string, autoPush bool) error {
@@ -1093,6 +1100,16 @@ func (s *Store) UpdateProjectCredentialToggles(id string, toggles map[string]boo
 		return err
 	}
 	_, err = s.db.Exec(`UPDATE projects SET credential_toggles = NULLIF(?, ''), updated_at = ? WHERE id = ?`, raw, now(), id)
+	return err
+}
+
+// UpdateProjectCredentials replaces the project's project-scoped credentials.
+func (s *Store) UpdateProjectCredentials(id string, list []credentials.Credential) error {
+	raw, err := credentials.Encode(list)
+	if err != nil {
+		return err
+	}
+	_, err = s.db.Exec(`UPDATE projects SET project_credentials = NULLIF(?, ''), updated_at = ? WHERE id = ?`, raw, now(), id)
 	return err
 }
 

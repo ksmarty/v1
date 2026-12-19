@@ -268,6 +268,9 @@ export interface Credential {
   value?: string;
   env: string;
   autoEnabled: boolean;
+  /** True for a credential scoped to one project rather than the global library. */
+  project?: boolean;
+  disabled?: boolean;
 }
 
 /** A credential's metadata and effective state in one project (never its value). */
@@ -277,6 +280,15 @@ export interface ProjectCredential {
   env: string;
   autoEnabled: boolean;
   enabled: boolean;
+  project?: boolean;
+}
+
+export interface ProjectCredentialInput {
+  id?: string;
+  name: string;
+  value?: string;
+  env?: string;
+  disabled?: boolean;
 }
 
 export interface Project {

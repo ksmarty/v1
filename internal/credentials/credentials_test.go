@@ -62,3 +62,32 @@ func TestTogglesRoundTrip(t *testing.T) {
 		t.Fatal("empty toggles should parse to an empty map")
 	}
 }
+
+func TestEffectiveMergesProjectCredentialsAndOverridesEnv(t *testing.T) {
+	globals := []Credential{
+		{ID: "api", Name: "API", Value: "global", Env: "API_KEY", AutoEnabled: true},
+		{ID: "other", Name: "Other", Value: "other", Env: "OTHER_KEY", AutoEnabled: false},
+	}
+	project := []Credential{
+		{ID: "p-api", Name: "Project API", Value: "project", Env: "API_KEY", Project: true},
+		{ID: "p-off", Name: "Off", Value: "off", Env: "OFF_KEY", Project: true, Disabled: true},
+		{ID: "p-local", Name: "Local", Value: "local", Env: "LOCAL_KEY", Project: true},
+	}
+	got := Effective(globals, map[string]bool{"other": true}, project)
+	byEnv := map[string]Credential{}
+	for _, c := range got {
+		byEnv[c.Env] = c
+	}
+	if len(got) != 3 {
+		t.Fatalf("effective = %+v", got)
+	}
+	if byEnv["API_KEY"].Value != "project" || !byEnv["API_KEY"].Project {
+		t.Fatalf("project credential did not override global env: %+v", byEnv["API_KEY"])
+	}
+	if byEnv["OTHER_KEY"].Value != "other" || byEnv["LOCAL_KEY"].Value != "local" {
+		t.Fatalf("missing effective credentials: %+v", byEnv)
+	}
+	if _, ok := byEnv["OFF_KEY"]; ok {
+		t.Fatal("disabled project credential should not be effective")
+	}
+}

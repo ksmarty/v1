@@ -18,6 +18,11 @@ type Credential struct {
 	Value       string `json:"value,omitempty"`
 	Env         string `json:"env"`
 	AutoEnabled bool   `json:"autoEnabled"`
+	// Project marks a credential created inside one project rather than the
+	// user's global library. Disabled lets a project-scoped credential be
+	// switched off without deleting its value.
+	Project  bool `json:"project,omitempty"`
+	Disabled bool `json:"disabled,omitempty"`
 }
 
 // Parse decodes a stored library.
@@ -79,6 +84,8 @@ func Normalize(list []Credential) []Credential {
 			Value:       c.Value,
 			Env:         env,
 			AutoEnabled: c.AutoEnabled,
+			Project:     c.Project,
+			Disabled:    c.Disabled,
 		})
 	}
 	return clean
@@ -99,6 +106,62 @@ func Enabled(list []Credential, toggles map[string]bool) []Credential {
 		if on {
 			out = append(out, c)
 		}
+	}
+	return out
+}
+
+// NormalizeProject cleans a submitted list of project-scoped credentials and
+// gives each one a project-prefixed id so it can never collide with a global
+// credential id.
+func NormalizeProject(list []Credential) []Credential {
+	clean := Normalize(list)
+	seen := map[string]bool{}
+	for i := range clean {
+		clean[i].Project = true
+		id := strings.TrimSpace(clean[i].ID)
+		if !strings.HasPrefix(id, "p-") {
+			id = "p-" + slug(clean[i].Name)
+		}
+		base := id
+		for n := 2; seen[id]; n++ {
+			id = base + "-" + strconv.Itoa(n)
+		}
+		seen[id] = true
+		clean[i].ID = id
+	}
+	return clean
+}
+
+// EnabledProject returns the active project-scoped credentials.
+func EnabledProject(list []Credential) []Credential {
+	out := make([]Credential, 0, len(list))
+	for _, c := range list {
+		if c.Disabled || strings.TrimSpace(c.Value) == "" {
+			continue
+		}
+		c.Project = true
+		out = append(out, c)
+	}
+	return out
+}
+
+// Effective resolves the full credential set for one project: global
+// credentials enabled by the project's toggle overrides, plus the project's own
+// enabled credentials. A project credential with the same environment variable
+// name overrides the global one.
+func Effective(globals []Credential, toggles map[string]bool, project []Credential) []Credential {
+	out := Enabled(globals, toggles)
+	byEnv := make(map[string]int, len(out))
+	for i, c := range out {
+		byEnv[c.Env] = i
+	}
+	for _, c := range EnabledProject(project) {
+		if i, ok := byEnv[c.Env]; ok {
+			out[i] = c
+			continue
+		}
+		byEnv[c.Env] = len(out)
+		out = append(out, c)
 	}
 	return out
 }

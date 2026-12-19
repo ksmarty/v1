@@ -75,6 +75,9 @@ func (s *Server) handleGetProjectCredentials(w http.ResponseWriter, r *http.Requ
 	}
 	user := s.currentUser(r)
 	all := s.credentialsFor(user.ID)
+	for _, c := range p.Credentials {
+		sanitize.AddSecret(c.Value)
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"credentials": projectCredentialJSON(all, p)})
 }
 
@@ -85,39 +88,72 @@ func (s *Server) handleSaveProjectCredentials(w http.ResponseWriter, r *http.Req
 	}
 	user := s.currentUser(r)
 	var body struct {
-		Toggles map[string]bool `json:"toggles"`
+		Toggles     map[string]bool           `json:"toggles"`
+		Credentials *[]credentials.Credential `json:"credentials"`
 	}
 	if !decodeJSON(w, r, &body) {
 		return
 	}
 	all := s.credentialsFor(user.ID)
-	auto := make(map[string]bool, len(all))
-	for _, c := range all {
-		auto[c.ID] = c.AutoEnabled
-	}
-	toggles := make(map[string]bool, len(body.Toggles))
-	for rawID, on := range body.Toggles {
-		id := strings.TrimSpace(rawID)
-		def, ok := auto[id]
-		if !ok || on == def {
-			// Matching the global default is not an override: omitting it lets
-			// a later auto-enable change still reach this project.
-			continue
+
+	if body.Credentials != nil {
+		existing := make(map[string]credentials.Credential, len(p.Credentials))
+		for _, c := range p.Credentials {
+			existing[c.ID] = c
 		}
-		toggles[id] = on
+		prepared := make([]credentials.Credential, len(*body.Credentials))
+		for i, c := range *body.Credentials {
+			if strings.TrimSpace(c.Value) == "" {
+				if old, ok := existing[strings.TrimSpace(c.ID)]; ok {
+					c.Value = old.Value
+				}
+			}
+			prepared[i] = c
+		}
+		clean := credentials.NormalizeProject(prepared)
+		if clean == nil {
+			clean = []credentials.Credential{}
+		}
+		if err := s.st.UpdateProjectCredentials(p.ID, clean); err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		p.Credentials = clean
+		for _, c := range clean {
+			sanitize.AddSecret(c.Value)
+		}
 	}
-	if err := s.st.UpdateProjectCredentialToggles(p.ID, toggles); err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
-		return
+
+	if body.Toggles != nil {
+		auto := make(map[string]bool, len(all))
+		for _, c := range all {
+			auto[c.ID] = c.AutoEnabled
+		}
+		toggles := make(map[string]bool, len(body.Toggles))
+		for rawID, on := range body.Toggles {
+			id := strings.TrimSpace(rawID)
+			def, ok := auto[id]
+			if !ok || on == def {
+				// Matching the global default is not an override: omitting it
+				// lets a later auto-enable change still reach this project.
+				continue
+			}
+			toggles[id] = on
+		}
+		if err := s.st.UpdateProjectCredentialToggles(p.ID, toggles); err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		p.CredentialToggles = toggles
 	}
-	p.CredentialToggles = toggles
 	writeJSON(w, http.StatusOK, map[string]any{"credentials": projectCredentialJSON(all, p)})
 }
 
-// projectCredentialJSON reports each global credential's metadata and whether
-// it is enabled in this project, without ever sending its value.
+// projectCredentialJSON reports each credential's metadata and whether it is
+// enabled in this project, without ever sending its value. Global credentials
+// that the user can toggle come first, followed by project-scoped ones.
 func projectCredentialJSON(all []credentials.Credential, p *store.Project) []map[string]any {
-	out := make([]map[string]any, 0, len(all))
+	out := make([]map[string]any, 0, len(all)+len(p.Credentials))
 	for _, c := range all {
 		on := c.AutoEnabled
 		if v, ok := p.CredentialToggles[c.ID]; ok {
@@ -129,6 +165,17 @@ func projectCredentialJSON(all []credentials.Credential, p *store.Project) []map
 			"env":         c.Env,
 			"autoEnabled": c.AutoEnabled,
 			"enabled":     on,
+			"project":     false,
+		})
+	}
+	for _, c := range p.Credentials {
+		out = append(out, map[string]any{
+			"id":          c.ID,
+			"name":        c.Name,
+			"env":         c.Env,
+			"autoEnabled": false,
+			"enabled":     !c.Disabled,
+			"project":     true,
 		})
 	}
 	return out

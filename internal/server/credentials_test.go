@@ -117,6 +117,57 @@ func TestCredentialsAPIAndProjectToggles(t *testing.T) {
 	if len(stored.CredentialToggles) != 0 {
 		t.Fatalf("overrides matching the default were kept: %+v", stored.CredentialToggles)
 	}
+
+	// A credential created inside the project is stored in the project and
+	// returned as metadata (never its value).
+	add := credentialRequest(t, s, adminCookie, "PUT", "/api/projects/"+project.ID+"/credentials",
+		`{"credentials":[{"name":"Project deploy key","value":"proj_secret_value_123"}]}`)
+	if add.Code != http.StatusOK {
+		t.Fatalf("add project credential = %d: %s", add.Code, add.Body.String())
+	}
+	if strings.Contains(add.Body.String(), "proj_secret_value_123") {
+		t.Fatalf("add project credential leaked value: %s", add.Body.String())
+	}
+	var withProject struct {
+		Credentials []ProjectCredentialJSON `json:"credentials"`
+	}
+	if err := json.Unmarshal(add.Body.Bytes(), &withProject); err != nil {
+		t.Fatal(err)
+	}
+	var projCred *ProjectCredentialJSON
+	for i := range withProject.Credentials {
+		if withProject.Credentials[i].Project {
+			projCred = &withProject.Credentials[i]
+		}
+	}
+	if projCred == nil || projCred.Name != "Project deploy key" || !projCred.Enabled || projCred.Env != "PROJECT_DEPLOY_KEY" {
+		t.Fatalf("project credential = %+v (all=%+v)", projCred, withProject.Credentials)
+	}
+	id := projCred.ID
+	// Toggle it off without resending the value: the stored secret is kept.
+	off := credentialRequest(t, s, adminCookie, "PUT", "/api/projects/"+project.ID+"/credentials",
+		`{"credentials":[{"id":"`+id+`","name":"Project deploy key","disabled":true}]}`)
+	if off.Code != http.StatusOK {
+		t.Fatalf("disable project credential = %d: %s", off.Code, off.Body.String())
+	}
+	var disabled struct {
+		Credentials []ProjectCredentialJSON `json:"credentials"`
+	}
+	if err := json.Unmarshal(off.Body.Bytes(), &disabled); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range disabled.Credentials {
+		if c.ID == id && c.Enabled {
+			t.Fatalf("project credential still enabled: %+v", c)
+		}
+	}
+	stored, err = s.st.GetProject(project.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(stored.Credentials) != 1 || stored.Credentials[0].Value != "proj_secret_value_123" || !stored.Credentials[0].Disabled {
+		t.Fatalf("stored project credentials = %+v", stored.Credentials)
+	}
 }
 
 type ProjectCredentialJSON struct {
@@ -125,4 +176,5 @@ type ProjectCredentialJSON struct {
 	Env         string `json:"env"`
 	AutoEnabled bool   `json:"autoEnabled"`
 	Enabled     bool   `json:"enabled"`
+	Project     bool   `json:"project"`
 }

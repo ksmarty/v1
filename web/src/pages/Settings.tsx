@@ -2102,6 +2102,15 @@ function CredentialsSettings() {
       title="Credentials"
       description="Secrets for your agents. Values are injected into agent commands as environment variables and never sent to model providers. Each credential can auto-enable in all projects, or be toggled per project in the project's Credentials tab."
     >
+      <div className="flex items-center justify-between gap-2">
+        <p className="text-xs text-subtle">
+          Values stay out of model context; the agent only sees names and environment variables.
+        </p>
+        <Button type="button" variant="outline" onClick={() => openEditor('new')} className="shrink-0">
+          <IconPlus className="h-4 w-4" /> Add credential
+        </Button>
+      </div>
+      {error && editing === null && <ErrorBox message={error} />}
       {!loaded ? (
         <p className="text-xs text-subtle">Loading…</p>
       ) : credentials.length === 0 ? (
@@ -2165,14 +2174,6 @@ function CredentialsSettings() {
           ))}
         </ul>
       )}
-      <div className="mt-3 flex flex-col gap-2">
-        <div>
-          <Button type="button" variant="outline" onClick={() => openEditor('new')}>
-            <IconPlus className="h-4 w-4" /> Add credential
-          </Button>
-        </div>
-        {error && editing === null && <ErrorBox message={error} />}
-      </div>
 
       <Dialog
         open={editing !== null}

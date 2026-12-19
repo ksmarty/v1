@@ -697,7 +697,10 @@ func (s *Server) streamChatTurn(w http.ResponseWriter, r *http.Request, p *store
 	for _, c := range allCredentials {
 		sanitize.AddSecret(c.Value)
 	}
-	params.Credentials = credentials.Enabled(allCredentials, p.CredentialToggles)
+	for _, c := range p.Credentials {
+		sanitize.AddSecret(c.Value)
+	}
+	params.Credentials = credentials.Effective(allCredentials, p.CredentialToggles, p.Credentials)
 	params.ApprovalMode = s.permissionMode(userID)
 	params.WebSearchKey = s.langSearchKey(userID)
 	params.SoftTimeout, params.HardTimeout = s.turnTimeouts(userID)
