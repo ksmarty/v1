@@ -208,7 +208,12 @@ or `make dev`), then report: (1) the new stamped build version (`v1 <version>
   `absolute`: inside a padded, notch-inset overlay an absolute child is laid out
   against the padding box and sat below the overlay's own close button.
   Node-mode previews are screenshotted via `preview.Manager.DirectURL`
-  (the proxy requires a session when auth is on).
+  (the proxy requires a session when auth is on). A failed capture resets the
+  shared Chrome (so a crashed/wedged browser never makes every later call
+  return "context canceled") and retries once in a fresh browser. Preview
+  startup cleans up orphaned Vite dev servers and stale command-lock files
+  under the project's `node_modules/.vite/lock`, and stops with SIGTERM first,
+  so `restart_preview` does not fail with "Found another Vite dev process".
 - When a turn fails on a provider usage-wall error (5-hour, weekly, or monthly
   allowance limit, including URL-encoded `429` JSON payloads such as
   `GoUsageLimitError`), `ErrorMessageCard` unwraps the human-readable message

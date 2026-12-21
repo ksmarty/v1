@@ -170,10 +170,25 @@ async function requestResponse(path: string, init: RequestInit = {}): Promise<Re
   try {
     res = await fetch(path, { credentials: 'same-origin', ...init });
   } catch (e) {
-    // A malformed URL throws here; the path is the only record of which one it
-    // was. Re-throw the original error unchanged.
-    debugError('fetch', e, { path, method });
-    throw e;
+    // iOS Safari can reject a request with "Load failed" right after the app
+    // returns from the background. Retry idempotent requests once so a poll
+    // doesn't surface a spurious error.
+    const idempotent = method === 'GET' || method === 'HEAD';
+    const aborted = init.signal?.aborted || (e instanceof DOMException && e.name === 'AbortError');
+    if (idempotent && !aborted) {
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      try {
+        res = await fetch(path, { credentials: 'same-origin', ...init });
+      } catch (retryErr) {
+        debugError('fetch', retryErr, { path, method });
+        throw retryErr;
+      }
+    } else {
+      // A malformed URL throws here; the path is the only record of which one
+      // it was. Re-throw the original error unchanged.
+      debugError('fetch', e, { path, method });
+      throw e;
+    }
   }
   if (res.status === 401) {
     redirectToLogin();

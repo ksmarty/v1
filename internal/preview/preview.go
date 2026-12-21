@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -264,6 +265,14 @@ func (m *Manager) Start(projectID, dir, previewCommand string) (string, error) {
 
 	p.Vite = hasDep(filepath.Join(dir, "package.json"), "vite")
 	usesNext := hasDep(filepath.Join(dir, "package.json"), "next")
+	if p.Vite {
+		// A previous v1 process may have been killed before stopping its dev
+		// server, leaving an orphaned Vite process and its command-lock file
+		// behind. Vite's lock plugin refuses to start a new server while that
+		// lock names a live (or zombie) PID, so clean them up before launch.
+		killStaleVite(dir)
+		clearViteLocks(dir)
+	}
 
 	var cmd *exec.Cmd
 	if previewCommand != "" {
@@ -394,13 +403,30 @@ func (m *Manager) Status(projectID string) (running bool, url *string, logs stri
 	return running, url, p.logs.String(50)
 }
 
-// kill terminates a preview's process group.
+// kill terminates a preview's process group. It asks nicely first so Vite can
+// remove its command-lock file; a hard kill leaves the lock behind, which made
+// the next start fail with "Found another Vite dev process".
 func (m *Manager) kill(p *Preview) {
 	p.setRunning(false)
-	if p.cmd != nil && p.pgid > 0 {
+	if p.cmd == nil {
+		return
+	}
+	if p.pgid > 0 {
+		_ = syscall.Kill(-p.pgid, syscall.SIGTERM)
+	} else if p.cmd.Process != nil {
+		_ = p.cmd.Process.Signal(syscall.SIGTERM)
+	}
+	if p.done != nil {
+		select {
+		case <-p.done:
+			return
+		case <-time.After(800 * time.Millisecond):
+		}
+	}
+	if p.pgid > 0 {
 		_ = syscall.Kill(-p.pgid, syscall.SIGKILL)
 	}
-	if p.cmd != nil && p.cmd.Process != nil {
+	if p.cmd.Process != nil {
 		_ = p.cmd.Process.Kill()
 	}
 }
@@ -508,6 +534,77 @@ func (m *Manager) installDeps(dir string, logs *ringLog) error {
 		fmt.Fprintf(logs, "%s install failed (%v)\n", pm, lastErr)
 	}
 	return lastErr
+}
+
+// clearViteLocks removes stale Vite command-lock files for a project. The
+// lock directory lives inside the project's node_modules, so every entry there
+// belongs to this project's dev server.
+func clearViteLocks(dir string) {
+	lockDir := filepath.Join(dir, "node_modules", ".vite", "lock")
+	entries, err := os.ReadDir(lockDir)
+	if err != nil {
+		return
+	}
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		_ = os.Remove(filepath.Join(lockDir, e.Name()))
+	}
+}
+
+// killStaleVite best-effort kills orphaned Vite dev servers whose cwd is dir.
+// Vite 8's command-lock plugin treats a zombie PID as running, so a process
+// left over from a previous v1 instance can block every new preview start.
+func killStaleVite(dir string) {
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return
+	}
+	entries, err := os.ReadDir("/proc")
+	if err != nil {
+		return
+	}
+	self := os.Getpid()
+	for _, e := range entries {
+		pid, err := strconv.Atoi(e.Name())
+		if err != nil || pid <= 0 || pid == self {
+			continue
+		}
+		cwd, err := os.Readlink(filepath.Join("/proc", e.Name(), "cwd"))
+		if err != nil || cwd != abs {
+			continue
+		}
+		raw, err := os.ReadFile(filepath.Join("/proc", e.Name(), "cmdline"))
+		if err != nil {
+			continue
+		}
+		var args []string
+		for _, a := range strings.Split(string(raw), "\x00") {
+			if a != "" {
+				args = append(args, a)
+			}
+		}
+		if isStaleViteDev(args) {
+			_ = syscall.Kill(pid, syscall.SIGKILL)
+		}
+	}
+}
+
+// isStaleViteDev reports whether args look like a Vite dev server invocation
+// (not a vite build/preview or some unrelated watcher).
+func isStaleViteDev(args []string) bool {
+	hasVite, hasPort := false, false
+	for _, a := range args {
+		base := filepath.Base(a)
+		if base == "vite" || base == "vite.js" {
+			hasVite = true
+		}
+		if a == "--port" || strings.HasPrefix(a, "--port=") {
+			hasPort = true
+		}
+	}
+	return hasVite && hasPort
 }
 
 // hasDep reports whether package.json lists name in its dependencies.
