@@ -66,10 +66,15 @@ type Server struct {
 	// data, used to resolve a context window v1's own catalog does not know.
 	piModels *piModelCache
 
-	// harness is the pi-durable bridge, attached at startup when V1_HARNESS=pi.
-	// Nil means chat turns run on the built-in Go agent loop.
-	harnessMu sync.RWMutex
-	harness   *harness.Bridge
+	// harness is the pi-durable bridge, attached when the sidecar finishes
+	// starting. Nil with V1_HARNESS=pi means startup is still in flight (or
+	// failed, in which case harnessErr is set); the built-in Go loop runs only
+	// when V1_HARNESS=go.
+	harnessMu       sync.RWMutex
+	harness         *harness.Bridge
+	harnessErr      error
+	harnessReady    chan struct{}
+	harnessResolved bool
 
 	oauthMu    sync.Mutex
 	oauthFlows map[string]*oauthFlow
@@ -111,6 +116,11 @@ func New(cfg config.Config, st *store.Store) *Server {
 		clientLogs:     newClientLogs(),
 		piModels:       newPiModelCache(),
 		mcpOAuthFlows:  newPendingOAuth(),
+	}
+	s.harnessReady = make(chan struct{})
+	if !cfg.HarnessEnabled() {
+		s.harnessResolved = true
+		close(s.harnessReady)
 	}
 	s.mcp = mcp.NewManager(s.mcpServers, mcp.WithTokenSource(&oauthStore{s: s}))
 	s.auth.BootstrapAdmin()
@@ -1074,7 +1084,26 @@ func (s *Server) removeCustomProvider(id string) error {
 // ---- health ----
 
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "version": s.cfg.Version})
+	resp := map[string]any{"ok": true, "version": s.cfg.Version}
+	if !s.cfg.HarnessEnabled() {
+		resp["harness"] = "go"
+	} else {
+		s.harnessMu.RLock()
+		resolved, b, err := s.harnessResolved, s.harness, s.harnessErr
+		s.harnessMu.RUnlock()
+		switch {
+		case resolved && b != nil:
+			resp["harness"] = "ready"
+		case resolved && err != nil:
+			resp["harness"] = "error"
+			resp["harnessError"] = err.Error()
+		case resolved:
+			resp["harness"] = "unavailable"
+		default:
+			resp["harness"] = "starting"
+		}
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 // ---- preview proxy ----

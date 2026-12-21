@@ -129,8 +129,10 @@ owns the model call, the turn loop and the durable transcript, and calls back
 into Go for every tool and approval. `V1_HARNESS=go` hands them back to v1's
 built-in Go agent loop instead.
 
-- The sidecar starts with the server and is supervised: a crash is restarted
-  with backoff, and a crash loop stops the server from pretending chat works.
+- The sidecar starts in the background alongside the HTTP server (so the UI and
+  `/api/healthz` are available immediately) and is supervised: a crash is
+  restarted with backoff, and a crash loop stops the server from pretending chat
+  works. A chat turn waits for sidecar startup before running.
 - Tools, file access, previews, approvals and auth stay in Go. The sidecar
   never touches the workspace directly.
 - Transcripts live in `V1_HARNESS_DB` (separate from v1's own SQLite store),
@@ -140,8 +142,10 @@ built-in Go agent loop instead.
 - The sidecar is plain ESM run by `node` (see `sidecar/`), so there is no
   build step; `npm install` in `sidecar/` is enough. Running v1 from a checkout
   needs that once — `make sidecar-deps`.
-- A sidecar that cannot start is a startup failure, not a silent fall back to
-  the Go loop: `make sidecar-deps`, or `V1_HARNESS=go` to opt out per process.
+- A sidecar that cannot start is reported, not a silent fall back to the Go
+  loop: `/api/healthz` reports `harness: "error"` with the error, and chat turns
+  fail with the fix hint. `make sidecar-deps`, or `V1_HARNESS=go` to opt out per
+  process.
 
 ### LLM providers
 

@@ -83,8 +83,15 @@ func (s *Server) handleForkSession(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	if bridge := s.harnessBridge(); bridge != nil {
-		if srcConv, err := s.st.HarnessConversationID(p.ID, src); err == nil && srcConv != "" {
+	if s.cfg.HarnessEnabled() {
+		ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+		bridge, err := s.waitHarness(ctx)
+		cancel()
+		if err != nil {
+			// The v1 transcript is still a correct fork; the durable copy is only
+			// skipped, never worth failing the request over.
+			log.Printf("fork session: %v", err)
+		} else if srcConv, err := s.st.HarnessConversationID(p.ID, src); err == nil && srcConv != "" {
 			ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 			defer cancel()
 			if convID, err := bridge.ForkConversation(ctx, srcConv); err != nil {

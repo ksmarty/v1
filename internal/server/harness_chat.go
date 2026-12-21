@@ -45,12 +45,13 @@ func harnessToolDefs(params agent.ChatParams) []harness.ToolDef {
 	return out
 }
 
-// SetHarness attaches the pi-durable bridge. Without one — or with
-// V1_HARNESS=go — chat turns run on the built-in Go agent loop.
+// SetHarness attaches the pi-durable bridge and releases any turns or
+// requests waiting for the sidecar startup to finish.
 func (s *Server) SetHarness(b *harness.Bridge) {
-	s.harnessMu.Lock()
-	s.harness = b
-	s.harnessMu.Unlock()
+	s.resolveHarness(b, nil)
+	if b == nil {
+		return
+	}
 	// Tell the sidecar which extensions are enabled straight away. Until it is
 	// told, it loads everything on disk, and a turn must never run an extension
 	// the user disabled.
@@ -59,15 +60,51 @@ func (s *Server) SetHarness(b *harness.Bridge) {
 	}
 }
 
+// SetHarnessError records a failed background sidecar startup so health and
+// chat can report it instead of silently falling back to the Go loop.
+func (s *Server) SetHarnessError(err error) {
+	s.resolveHarness(nil, err)
+}
+
+func (s *Server) resolveHarness(b *harness.Bridge, err error) {
+	s.harnessMu.Lock()
+	s.harness = b
+	s.harnessErr = err
+	if !s.harnessResolved {
+		s.harnessResolved = true
+		close(s.harnessReady)
+	}
+	s.harnessMu.Unlock()
+}
+
 func (s *Server) harnessBridge() *harness.Bridge {
 	s.harnessMu.RLock()
 	defer s.harnessMu.RUnlock()
 	return s.harness
 }
 
-// harnessEnabled reports whether chat turns should run on the sidecar.
-func (s *Server) harnessEnabled() bool {
-	return s.cfg.HarnessEnabled() && s.harnessBridge() != nil
+// waitHarness waits for the sidecar to finish starting. It returns nil, nil in
+// Go-loop mode, and an error in pi mode if startup failed. Callers must never
+// fall back to the Go loop while pi mode is selected.
+func (s *Server) waitHarness(ctx context.Context) (*harness.Bridge, error) {
+	if !s.cfg.HarnessEnabled() {
+		return nil, nil
+	}
+	select {
+	case <-s.harnessReady:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	s.harnessMu.RLock()
+	b, err := s.harness, s.harnessErr
+	s.harnessMu.RUnlock()
+	if b != nil {
+		return b, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("the pi-durable sidecar did not start: %w (install its dependencies with `make sidecar-deps`, or set V1_HARNESS=go)", err)
+	}
+	return nil, errors.New("the pi-durable sidecar is not running")
 }
 
 // handleDelegateMessages returns a delegated sub-agent's durable transcript.
@@ -463,9 +500,9 @@ func (r *harnessToolRunner) result(callID string) harness.ToolResult {
 // UI's source of truth, which is why assistant messages are persisted here as
 // they complete rather than being read back from the sidecar.
 func (s *Server) runHarnessTurn(ctx context.Context, p *store.Project, params agent.ChatParams, emit func(agent.ChatEvent)) (*agent.TurnResult, error) {
-	bridge := s.harnessBridge()
-	if bridge == nil {
-		return nil, errors.New("chat: the pi-durable sidecar is not running")
+	bridge, err := s.waitHarness(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("chat: %w", err)
 	}
 	model := params.Model
 	if model == "" {

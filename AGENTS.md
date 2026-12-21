@@ -32,6 +32,10 @@ React SPA (Vite + TypeScript), both built into a single binary.
   dead until the container is restarted by hand. Go keeps the HTTP
   API, auth, store and tools; the sidecar calls back into Go (`host.call`) for
   every tool and approval. `V1_HARNESS=go` selects the built-in loop instead.
+  The sidecar starts in the background so HTTP and the SPA come up without
+  waiting on Node; a pi-mode chat turn waits for readiness (`waitHarness`) and
+  never silently falls back to the Go loop. Startup failure is surfaced in
+  `/api/healthz` (`harness: "error"`) and on the first turn.
 - `sidecar/` — the pi-durable host itself (ESM, run by `node`): registers one
   host tool per v1 tool schema, streams `AgentEvent`s back over the socket, and
   owns the durable transcript. `make sidecar-deps` installs its dependencies,
@@ -189,6 +193,9 @@ or `make dev`), then report: (1) the new stamped build version (`v1 <version>
   `internal/llm` catalog cap (`maxModelsPerProvider`) is a guard against a
   runaway upstream, not a curation knob: a low cap truncated lists
   alphabetically and dropped real models together with their vision metadata.
+  The shared headless Chrome is prewarmed in a background goroutine at server
+  startup (`screenshot.Prewarm`), so the first `screenshot_app` does not pay
+  the browser launch cost; a prewarm failure is retried on the first capture.
   The PNG reaches the model either as an
   injected user message with an image attachment (the built-in loop) or on the
   tool result (the pi-durable harness, whose OpenAI adapter turns tool-result

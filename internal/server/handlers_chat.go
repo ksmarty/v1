@@ -242,7 +242,12 @@ func (s *Server) handleCompact(w http.ResponseWriter, r *http.Request) {
 	// summary has to be produced there. Compacting v1's store instead would
 	// leave the sidecar's own view — the thing the model actually reads —
 	// untouched. The UI ignores the response body, so the shape is free.
-	if bridge := s.harnessBridge(); bridge != nil {
+	if s.cfg.HarnessEnabled() {
+		bridge, err := s.waitHarness(ctx)
+		if err != nil {
+			writeError(w, http.StatusServiceUnavailable, err.Error())
+			return
+		}
 		// pi-durable mints the conversation id, so the session's stored id is the
 		// only way to address it. No id means no turn has run on this session yet,
 		// so there is nothing to summarise.
@@ -819,7 +824,7 @@ func (s *Server) streamChatTurn(w http.ResponseWriter, r *http.Request, p *store
 	for {
 		var turn *agent.TurnResult
 		var err error
-		if s.harnessEnabled() {
+		if s.cfg.HarnessEnabled() {
 			turn, err = s.runHarnessTurn(ctx, p, params, emit)
 		} else {
 			turn, err = agent.RunChat(ctx, params)

@@ -57,6 +57,16 @@ func ensureBrowser() (context.Context, error) {
 	return browser, startErr
 }
 
+// Prewarm starts the shared headless Chrome in the background so the first
+// Capture or RenderText does not pay the launch cost. A failure is left for
+// the first real capture to retry and report.
+func Prewarm() error {
+	mu.Lock()
+	defer mu.Unlock()
+	_, err := ensureBrowser()
+	return err
+}
+
 // resetBrowserLocked tears down the shared browser so a crashed or wedged
 // Chrome never poisons every later capture with "context canceled".
 func resetBrowserLocked() {

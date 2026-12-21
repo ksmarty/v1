@@ -11,12 +11,14 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime/debug"
+	"sync"
 	"syscall"
 	"time"
 
 	"v1/internal/config"
 	"v1/internal/harness"
 	"v1/internal/sanitize"
+	"v1/internal/screenshot"
 	"v1/internal/server"
 	"v1/internal/store"
 )
@@ -85,22 +87,46 @@ func main() {
 	// scope picker is populated without a hardcoded list.
 	srv.LoadGitHubScopes(ctx)
 
-	// The pi-durable sidecar is the default chat harness. It starts before the
-	// server accepts traffic so a sidecar that cannot start, handshake or agree
-	// on the protocol fails startup loudly instead of failing the user's first
-	// chat turn.
-	sup, err := startHarness(ctx, cfg)
-	if err != nil {
-		st.Close()
-		// A silent fall back to the Go loop would hide the fact that the
-		// requested harness is not running, so this is fatal with a fix.
-		log.Fatalf("%v\n\nThe pi-durable sidecar is the default chat harness. Install its\ndependencies with `make sidecar-deps`, or set V1_HARNESS=go to run the\nbuilt-in agent loop instead.", err)
-	}
-	if sup != nil {
-		// The bridge routes the sidecar's host-tool calls back into v1's tools
-		// and turns its agent events into the chat client's SSE events.
-		srv.SetHarness(harness.NewBridge(sup, log.Printf))
-	}
+	// The pi-durable sidecar starts in the background so HTTP and the SPA are
+	// available immediately instead of waiting on Node's startup. Chat waits on
+	// harnessReady (see Server.waitHarness); a failed startup is reported in
+	// /api/healthz and on the first turn rather than silently falling back to
+	// the Go loop.
+	harnessDone := make(chan struct{})
+	var (
+		supMu sync.Mutex
+		sup   *harness.Supervisor
+	)
+	go func() {
+		defer close(harnessDone)
+		started, err := startHarness(ctx, cfg)
+		if err != nil {
+			if ctx.Err() != nil {
+				srv.SetHarnessError(err)
+				return
+			}
+			log.Printf("harness startup failed: %v\n\nThe pi-durable sidecar is the default chat harness. Install its\ndependencies with `make sidecar-deps`, or set V1_HARNESS=go to run the\nbuilt-in agent loop instead.", err)
+			srv.SetHarnessError(err)
+			return
+		}
+		if started != nil {
+			supMu.Lock()
+			sup = started
+			supMu.Unlock()
+			// The bridge routes the sidecar's host-tool calls back into v1's tools
+			// and turns its agent events into the chat client's SSE events.
+			srv.SetHarness(harness.NewBridge(started, log.Printf))
+			log.Printf("harness: pi-durable sidecar ready")
+		}
+	}()
+
+	// Headless Chrome is only needed for screenshots; launch it in the
+	// background so the first screenshot_app call does not wait on it.
+	go func() {
+		if err := screenshot.Prewarm(); err != nil {
+			log.Printf("screenshot: Chrome prewarm failed (will retry on first capture): %v", err)
+		}
+	}()
 
 	go func() {
 		log.Printf("v1 %s (%s) listening on :%d (data dir: %s)", version, commit, cfg.Port, cfg.DataDir)
@@ -129,9 +155,14 @@ func main() {
 		log.Printf("http shutdown: %v", err)
 	}
 	// The sidecar holds the durable transcript open, so it stops before the
-	// store closes.
-	if sup != nil {
-		if err := sup.Close(); err != nil {
+	// store closes. Wait for a startup still in flight first so it cannot open
+	// the DB after the store is closed.
+	<-harnessDone
+	supMu.Lock()
+	sp := sup
+	supMu.Unlock()
+	if sp != nil {
+		if err := sp.Close(); err != nil {
 			log.Printf("harness shutdown: %v", err)
 		}
 	}
