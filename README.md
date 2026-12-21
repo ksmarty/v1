@@ -141,7 +141,8 @@ built-in Go agent loop instead.
   so the two branches evolve independently.
 - The sidecar is plain ESM run by `node` (see `sidecar/`), so there is no
   build step; `npm install` in `sidecar/` is enough. Running v1 from a checkout
-  needs that once — `make sidecar-deps`.
+  needs that once — `make sidecar-deps`. Make targets skip `npm ci` when
+  `node_modules` already matches the lockfile, so restarts after an update are immediate.
 - A sidecar that cannot start is reported, not a silent fall back to the Go
   loop: `/api/healthz` reports `harness: "error"` with the error, and chat turns
   fail with the fix hint. `make sidecar-deps`, or `V1_HARNESS=go` to opt out per

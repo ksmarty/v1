@@ -163,7 +163,9 @@ React SPA (Vite + TypeScript), both built into a single binary.
 - `make dev` — backend on :8080 (auth disabled) + Vite dev server.
 - `make dev-backend` / `make dev-frontend` — split terminals.
 - `make build` — `npm run build` (runs `tsc --noEmit`) then copies `web/dist`
-  into `internal/server/dist` and `go build ./cmd/v1`.
+  into `internal/server/dist` and `go build ./cmd/v1`. `make dev`/`build` skip
+  `npm ci` when `node_modules/.package-lock.json` is newer than the package
+  manifests, so an update does not trigger a multi-minute reinstall.
 - `go build ./...`, `go test ./...` — backend compile + tests.
 
 Always run `go build ./...` and `cd web && npm run build` (typecheck) after
