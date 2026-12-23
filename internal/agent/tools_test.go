@@ -598,3 +598,24 @@ func TestToolDisplayUnwrapsStringifiedAnswer(t *testing.T) {
 		t.Fatalf("answer not unwrapped: %s", raw)
 	}
 }
+
+// run_command waits for the shell, so a child it backgrounded would survive
+// forever unless the tool kills what is left in the process group.
+func TestRunCommandKillsLeftoverChildren(t *testing.T) {
+	e := newTestExecutor(t)
+	res, err := e.Execute(context.Background(), "run_command", `{"command":"sleep 30 >/dev/null 2>&1 & echo $!"}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var parsed struct {
+		Output string `json:"output"`
+	}
+	if err := json.Unmarshal([]byte(res), &parsed); err != nil {
+		t.Fatal(err)
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(parsed.Output))
+	if err != nil || pid <= 0 {
+		t.Fatalf("could not parse child pid from %q", parsed.Output)
+	}
+	waitProcessGone(t, pid)
+}

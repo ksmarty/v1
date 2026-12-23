@@ -366,6 +366,22 @@ or `make dev`), then report: (1) the new stamped build version (`v1 <version>
   the next turn's user message (`harnessPendingBackground` in
   `internal/server/harness_chat.go` prepends the persisted rows to the
   submission), so the durable conversation still learns how the command ended;
+  Command tools start each shell in its own process group (`Setpgid`);
+  `runCommand` and `BackgroundManager` call `killLingeringProcessGroup` after
+  the shell exits so a backgrounded child (`something &`, e.g. a leaked
+  Chromium) cannot outlive the tool call. The Docker image runs v1 under
+  `tini` as PID 1 so orphaned Chromium/Node grandchildren are reaped instead of
+  piling up as `<defunct>` processes.
+  Data-repair migrations that scan the whole `messages` table
+  (`markLegacyAgentRows`, `scrubStoredMessages`, `dropStaleFrameErrors`) are
+  gated by `runOnceMigration` in `internal/store/store.go` with
+  `migration_<name>_v1` rows in `settings`; without the marker a 400 MB
+  transcript DB was rescanned on every startup and the sanitizer regex pass
+  over already-clean messages held startup for minutes. `sanitize.Scrub` also
+  has a conservative `needsScrub` fast path that skips `Text`/regexes for
+  clean text (ANSI/control/CR, invalid UTF-8, known secret values and
+  credential-format markers fall through to the full sanitizer). Bump the
+  marker name when a repair's rules change.
   on a failed steer the row is persisted on the spot for that same delivery; `remember`/`forget` manage
   project-scoped memories (sqlite `memories` table, injected into the system
   prompt each turn, browsable in the Memories tab); `ask_user` blocks the

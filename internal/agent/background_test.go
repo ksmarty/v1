@@ -2,6 +2,9 @@ package agent
 
 import (
 	"context"
+	"fmt"
+	"os"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -224,5 +227,51 @@ func TestSanitizeBackgroundText(t *testing.T) {
 	// Invalid UTF-8 is replaced (one U+FFFD per run of invalid bytes).
 	if got := sanitizeBackgroundText("bad\xff\xfebytes"); got != "bad\uFFFDbytes" {
 		t.Errorf("invalid utf8 not replaced: %q", got)
+	}
+}
+
+func processGone(pid int) bool {
+	data, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
+	if err != nil {
+		return true
+	}
+	s := string(data)
+	i := strings.LastIndexByte(s, ')')
+	if i < 0 {
+		return true
+	}
+	fields := strings.Fields(s[i+1:])
+	return len(fields) > 0 && fields[0] == "Z"
+}
+
+func waitProcessGone(t *testing.T, pid int) {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if processGone(pid) {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatalf("child pid %d survived its command finishing", pid)
+}
+
+// A shell that backgrounds a child and exits must not leave that child
+// running (the leaked 22-hour Chromium from a `cmd &` command).
+func TestBackgroundCompletedKillsLeftoverChildren(t *testing.T) {
+	m := NewBackgroundManager("")
+	done := make(chan *BackgroundJob, 1)
+	if _, err := m.Start(t.TempDir(), "sleep 30 >/dev/null 2>&1 & echo $!", 10*time.Second, "sess", func(j *BackgroundJob) { done <- j }); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case job := <-done:
+		pid, err := strconv.Atoi(strings.TrimSpace(job.Output))
+		if err != nil || pid <= 0 {
+			t.Fatalf("could not parse child pid from %q", job.Output)
+		}
+		waitProcessGone(t, pid)
+	case <-time.After(5 * time.Second):
+		t.Fatal("background job never completed")
 	}
 }

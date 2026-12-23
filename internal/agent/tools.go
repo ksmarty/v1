@@ -2299,6 +2299,13 @@ func (e *Executor) runCommand(ctx context.Context, argsJSON string) (string, err
 		runErr = <-waitCh
 	}
 
+	// A synchronous command must not leave detached children behind after its
+	// shell exits (see killLingeringProcessGroup). Backgrounded commands belong
+	// in run_command_background.
+	if cmd.Process != nil {
+		killLingeringProcessGroup(cmd.Process.Pid)
+	}
+
 	exitCode := 0
 	if runErr != nil {
 		exitCode = 1

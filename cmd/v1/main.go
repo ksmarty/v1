@@ -65,10 +65,12 @@ func main() {
 		cfg.OpenAIKey,
 	)
 
+	storeStart := time.Now()
 	st, err := store.Open(cfg.DataDir)
 	if err != nil {
 		log.Fatalf("open store: %v", err)
 	}
+	log.Printf("store: opened %s in %s", filepath.Join(cfg.DataDir, "v1.db"), time.Since(storeStart).Round(time.Millisecond))
 
 	srv := server.New(cfg, st)
 	httpSrv := &http.Server{

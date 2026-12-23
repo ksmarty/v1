@@ -887,6 +887,10 @@ func TestDropStaleFrameErrors(t *testing.T) {
 	_, _ = s.AddMessage(p.ID, sid.ID, "error", "turn failed: harness: incoming message exceeds 33554432 bytes", "", "", "", "", "")
 	_, _ = s.AddMessage(p.ID, sid.ID, "error", "provider rate limited", "", "", "", "", "")
 	_, _ = s.AddMessage(p.ID, sid.ID, "assistant", "text mentions harness: incoming message exceeds", "", "", "", "", "")
+	// Simulate a database created before the one-time repair marker existed.
+	if _, err := s.db.Exec(`DELETE FROM settings WHERE key = 'migration_drop_stale_frame_errors_v1'`); err != nil {
+		t.Fatal(err)
+	}
 	s.Close()
 
 	s, err = Open(dir)
@@ -905,5 +909,46 @@ func TestDropStaleFrameErrors(t *testing.T) {
 		if m.Role == "error" && strings.Contains(m.Content, "incoming message exceeds") {
 			t.Fatalf("stale frame error survived: %+v", m)
 		}
+	}
+}
+
+// The whole-table data repairs run once per database: their markers make
+// reopening a large database fast instead of rescanning every message row.
+func TestDataRepairMigrationsRunOnce(t *testing.T) {
+	dir := t.TempDir()
+	s, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{
+		"migration_mark_legacy_agent_rows_v1",
+		"migration_scrub_stored_messages_v1",
+		"migration_drop_stale_frame_errors_v1",
+	} {
+		var v string
+		if err := s.db.QueryRow(`SELECT value FROM settings WHERE key = ?`, key).Scan(&v); err != nil || v != "1" {
+			t.Fatalf("marker %s = %q, err=%v; want 1", key, v, err)
+		}
+	}
+	// A row inserted after the marker exists proves the next Open took the
+	// marker path and did not scan messages again.
+	dirty := "kept\x1b[31m"
+	if _, err := s.db.Exec(`INSERT INTO messages (project_id, session_id, role, content) VALUES ('p','s','tool',?)`, dirty); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s2, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s2.Close()
+	var content string
+	if err := s2.db.QueryRow(`SELECT content FROM messages WHERE project_id = 'p'`).Scan(&content); err != nil {
+		t.Fatal(err)
+	}
+	if content != dirty {
+		t.Fatalf("reopen rescanned messages: content = %q", content)
 	}
 }

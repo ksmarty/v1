@@ -315,13 +315,19 @@ CREATE TABLE pending_asks_v2 (
 	if _, err := db.Exec(`UPDATE projects SET session_seq = (SELECT COUNT(*) FROM chat_sessions WHERE chat_sessions.project_id = projects.id) WHERE session_seq = 0`); err != nil {
 		return err
 	}
-	if err := markLegacyAgentRows(db); err != nil {
+	if err := runOnceMigration(db, "mark_legacy_agent_rows_v1", func() error {
+		return markLegacyAgentRows(db)
+	}); err != nil {
 		return err
 	}
-	if err := scrubStoredMessages(db); err != nil {
+	if err := runOnceMigration(db, "scrub_stored_messages_v1", func() error {
+		return scrubStoredMessages(db)
+	}); err != nil {
 		return err
 	}
-	if err := dropStaleFrameErrors(db); err != nil {
+	if err := runOnceMigration(db, "drop_stale_frame_errors_v1", func() error {
+		return dropStaleFrameErrors(db)
+	}); err != nil {
 		return err
 	}
 	if err := migrateAddColumns(db, "projects", map[string]string{
@@ -357,6 +363,30 @@ CREATE TABLE pending_asks_v2 (
 		return err
 	}
 	return nil
+}
+
+// runOnceMigration runs a data-repair migration once per database and records
+// a marker in settings. The repairs scan the whole messages table (which can
+// be hundreds of MB), so re-running them on every startup turned a restart
+// into a multi-minute outage: reading every message and running the sanitizer
+// regexes over already-clean rows. A failed run leaves no marker, and each
+// repair is idempotent, so it is retried on the next startup.
+func runOnceMigration(db *sql.DB, name string, fn func() error) error {
+	key := "migration_" + name
+	var done string
+	err := db.QueryRow(`SELECT value FROM settings WHERE key = ?`, key).Scan(&done)
+	if err == nil && done == "1" {
+		return nil
+	}
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	if err := fn(); err != nil {
+		return err
+	}
+	_, err = db.Exec(`INSERT INTO settings (key, value) VALUES (?, '1')
+		ON CONFLICT(key) DO UPDATE SET value = '1'`, key)
+	return err
 }
 
 // markLegacyAgentRows repairs user rows that a tool wrote before the store

@@ -60,3 +60,44 @@ func TestAddSecretRedactsLaterValues(t *testing.T) {
 		t.Fatalf("a too-short value should be ignored: %q", got)
 	}
 }
+
+// Scrub must agree with Text on every input while skipping the expensive
+// regex/builder pass for already-clean text (the startup scrub scans a whole
+// transcripts table whose rows are almost all clean).
+func TestScrubFastPathAgreesWithText(t *testing.T) {
+	SetSecrets("startup-secret-value")
+	t.Cleanup(func() { SetSecrets() })
+
+	clean := []string{
+		"",
+		"plain clean text with no credential markers",
+		"multi\nline\ttext with punctuation: ok",
+		"task-manager and desk-status are ordinary words",
+	}
+	for _, in := range clean {
+		got, changed := Scrub(in)
+		if got != in || changed {
+			t.Fatalf("Scrub(%q) = %q, %v; want unchanged", in, got, changed)
+		}
+		if want := Text(in); got != want {
+			t.Fatalf("Scrub(%q) = %q, Text = %q", in, got, want)
+		}
+	}
+
+	dirty := []string{
+		"dirty\x1b[31m\x00",
+		"line1\r\nline2",
+		"bad\xff\xfebytes",
+		"key sk-livekey000000000000000000000000",
+		"literal startup-secret-value",
+		"-----BEGIN RSA PRIVATE KEY-----\nabc\n",
+		"token ghp_abcdefghijklmnopqrstuvwxyz0123456789",
+	}
+	for _, in := range dirty {
+		got, changed := Scrub(in)
+		want := Text(in)
+		if got != want || !changed {
+			t.Fatalf("Scrub(%q) = %q, %v; Text = %q", in, got, changed, want)
+		}
+	}
+}

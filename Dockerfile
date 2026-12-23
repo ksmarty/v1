@@ -79,7 +79,7 @@ FROM node:22-slim AS final
 # lockfile, and the two platform builds (amd64 + arm64) run concurrently and
 # fight over it. The gha layer cache already reuses unchanged layers.
 RUN apt-get update && apt-get install -y --no-install-recommends \
-        git bash ca-certificates wget ripgrep fd-find \
+        git bash ca-certificates wget ripgrep fd-find tini \
     && rm -rf /var/lib/apt/lists/* \
     && ln -s "$(command -v fdfind)" /usr/local/bin/fd
 
@@ -174,4 +174,6 @@ USER node
 HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
     CMD wget -q -O /dev/null "http://127.0.0.1:${V1_PORT:-8080}/api/healthz" || exit 1
 
-ENTRYPOINT ["/usr/local/bin/v1"]
+# tini is PID 1 so orphaned Chromium/Node grandchildren are reaped instead of
+# piling up as zombies under v1 (which is not an init process).
+ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/v1"]

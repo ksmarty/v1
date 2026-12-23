@@ -154,8 +154,52 @@ func Text(s string) string {
 	return redact(strings.ReplaceAll(b.String(), "\r", ""))
 }
 
+// needsScrub reports whether Text could possibly change s. It is a cheap
+// conservative pre-check: any hit (control bytes, invalid UTF-8, a registered
+// secret, or a credential-format marker) falls through to Text, while the
+// overwhelmingly common already-clean message skips every regex pass. This is
+// what keeps the one-time startup scrub of a large transcript database from
+// spending minutes in regexp on clean rows.
+func needsScrub(s string) bool {
+	if s == "" {
+		return false
+	}
+	if !utf8.ValidString(s) {
+		return true
+	}
+	for i := 0; i < len(s); i++ {
+		b := s[i]
+		if b == 0x1b || b == '\r' || b == 0x7f || (b < 0x20 && b != '\n' && b != '\t') {
+			return true
+		}
+	}
+	secretMu.RLock()
+	for _, v := range secretValues {
+		if strings.Contains(s, v) {
+			secretMu.RUnlock()
+			return true
+		}
+	}
+	secretMu.RUnlock()
+	if strings.Contains(s, "-----BEGIN ") {
+		return true
+	}
+	for _, marker := range []string{
+		"sk-", "sk_", "pk_", "AIza", "AKIA",
+		"ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_", "xox",
+	} {
+		if strings.Contains(s, marker) {
+			return true
+		}
+	}
+	return false
+}
+
 // Scrub returns the cleaned text plus whether anything changed.
 func Scrub(s string) (string, bool) {
+	if !needsScrub(s) {
+		return s, false
+	}
 	clean := Text(s)
 	return clean, clean != s
 }

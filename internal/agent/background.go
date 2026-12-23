@@ -137,6 +137,12 @@ func (m *BackgroundManager) Start(dir, command string, timeout time.Duration, se
 			}
 			<-waitCh
 		}
+		// The shell has exited. Any children it left behind in the job's
+		// process group (a detached browser, dev server, `cmd &`) are not
+		// managed anymore and must not outlive the job.
+		if cmd.Process != nil {
+			killLingeringProcessGroup(cmd.Process.Pid)
+		}
 		job.Output = out.String()
 		job.Text = BackgroundResultText(job)
 		if job.notify != nil {
@@ -254,6 +260,18 @@ func (m *BackgroundManager) KillAll() {
 	}
 	m.mu.Unlock()
 	killProcessGroups(procs)
+}
+
+// killLingeringProcessGroup kills whatever is left in a command's process
+// group after its shell has exited. The command tools start every shell with
+// Setpgid, so `something &` stays in that group: without this, an agent command
+// that spawned a background Chromium/dev server left it running for days and
+// (with no container init) its exited children piled up as zombies.
+func killLingeringProcessGroup(pid int) {
+	if pid <= 0 {
+		return
+	}
+	_ = syscall.Kill(-pid, syscall.SIGKILL)
 }
 
 // killProcessGroups SIGTERMs the given process groups and SIGKILLs whatever
