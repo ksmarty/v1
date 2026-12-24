@@ -376,8 +376,8 @@ func (c *Client) poll(ctx context.Context, id string) (*Deployment, error) {
 
 // ListDeployments returns the most recent deployments of a project.
 func (c *Client) ListDeployments(ctx context.Context, project string, limit int) ([]Deployment, error) {
-	q := url.Values{"project": {project}, "limit": {strconv.Itoa(limit)}}
-	_, data, err := c.do(ctx, http.MethodGet, "/v13/deployments", q, nil)
+	q := url.Values{"projectId": {project}, "limit": {strconv.Itoa(limit)}}
+	_, data, err := c.do(ctx, http.MethodGet, "/v7/deployments", q, nil)
 	if err != nil {
 		return nil, err
 	}
