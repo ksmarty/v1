@@ -332,6 +332,8 @@ func (s *Server) routes(m *http.ServeMux) {
 	m.HandleFunc("POST /api/skills/preview", s.handleSkillPreview)
 	m.HandleFunc("POST /api/skills/remove", s.handleSkillsRemove)
 	m.HandleFunc("POST /api/skills/toggle", s.handleSkillsToggle)
+	m.HandleFunc("GET /api/projects/{id}/skills", s.handleGetProjectSkills)
+	m.HandleFunc("PUT /api/projects/{id}/skills", s.handleSaveProjectSkills)
 
 	m.HandleFunc("GET /api/extensions", s.handleExtensionsList)
 	m.HandleFunc("GET /api/extensions/{id}", s.handleExtensionGet)

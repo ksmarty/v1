@@ -59,6 +59,7 @@ import {
 import {
   IconAlert,
   IconArrowLeft,
+  IconBookmark,
   IconBrain,
   IconChat,
   IconCheck,
@@ -101,6 +102,7 @@ import ToolSettings, { type ToolsTab } from '../components/ToolSettings';
 const NAV = [
   { id: 'llm', label: 'LLM & providers', icon: <IconModel className="h-4 w-4" /> },
   { id: 'credentials', label: 'Credentials', icon: <IconKey className="h-4 w-4" /> },
+  { id: 'skills', label: 'Skills', icon: <IconBookmark className="h-4 w-4" /> },
   { id: 'tools', label: 'Tools & permissions', icon: <IconWrench className="h-4 w-4" /> },
   { id: 'notifications', label: 'Notifications', icon: <IconAlert className="h-4 w-4" /> },
   { id: 'github', label: 'GitHub', icon: <IconGitHub className="h-4 w-4" /> },
@@ -1638,6 +1640,7 @@ const CHAT_TAB_META: Record<ChatTab, { label: string; icon: ReactNode }> = {
   terminal: { label: 'Terminal', icon: <IconTerminal className="h-4 w-4" /> },
   git: { label: 'Git', icon: <IconGitBranch className="h-4 w-4" /> },
   credentials: { label: 'Credentials', icon: <IconKey className="h-4 w-4" /> },
+  skills: { label: 'Skills', icon: <IconBookmark className="h-4 w-4" /> },
   memories: { label: 'Memories', icon: <IconBrain className="h-4 w-4" /> },
   github: { label: 'GitHub', icon: <IconGitHub className="h-4 w-4" /> },
   project: { label: 'Project', icon: <IconSettings className="h-4 w-4" /> },

@@ -4,6 +4,9 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -125,5 +128,67 @@ func TestParseGitHubSource(t *testing.T) {
 			t.Errorf("%s → %q %q %q %q, want %q %q %q %q",
 				tc.url, owner, repo, branch, path, tc.owner, tc.repo, tc.branch, tc.path)
 		}
+	}
+}
+
+func TestEnabledAppliesProjectOverrides(t *testing.T) {
+	installed := []Skill{
+		{ID: "alpha", Dir: "alpha", Name: "Alpha", Enabled: true},
+		{ID: "beta", Dir: "beta", Name: "Beta", Enabled: false},
+	}
+	got := Enabled(installed, map[string]bool{"alpha": false, "beta": true})
+	if len(got) != 1 || got[0].ID != "beta" {
+		t.Fatalf("enabled = %+v, want [beta]", got)
+	}
+	// Without overrides the global defaults apply.
+	got = Enabled(installed, nil)
+	if len(got) != 1 || got[0].ID != "alpha" {
+		t.Fatalf("default enabled = %+v, want [alpha]", got)
+	}
+}
+
+func TestCatalogPromptListsOnlyEnabledMetadata(t *testing.T) {
+	installed := []Skill{
+		{ID: "alpha", Dir: "alpha", Name: "Alpha", Description: "line one\nline two", Enabled: true},
+		{ID: "beta", Dir: "beta", Name: "Beta", Description: "hidden skill", Enabled: false},
+	}
+	got := CatalogPrompt(installed, nil)
+	if !strings.Contains(got, "`alpha`") || !strings.Contains(got, "line one line two") {
+		t.Fatalf("catalog missing enabled skill: %q", got)
+	}
+	if strings.Contains(got, "`beta`") {
+		t.Fatalf("catalog leaked disabled skill: %q", got)
+	}
+}
+
+func TestLoadFindsSkillAndSupportingFiles(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "demo")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "SKILL.md"), []byte("# Demo\nDo the thing."), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "notes.txt"), []byte("extra notes"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, ".hidden"), []byte("secret"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got, err := Load(root, "demo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"# Demo", "Do the thing.", "Supporting file: notes.txt", "extra notes"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("Load missing %q: %q", want, got)
+		}
+	}
+	if strings.Contains(got, "secret") {
+		t.Fatalf("Load included hidden file: %q", got)
+	}
+	if _, err := Load(root, "../secret"); err == nil {
+		t.Fatal("expected path traversal to be rejected")
 	}
 }

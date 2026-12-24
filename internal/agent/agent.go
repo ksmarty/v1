@@ -16,6 +16,7 @@ import (
 	"v1/internal/credentials"
 	"v1/internal/embed"
 	"v1/internal/llm"
+	"v1/internal/skills"
 	"v1/internal/store"
 )
 
@@ -181,6 +182,9 @@ func (p ChatParams) ToolSet() []llm.Tool {
 	if len(p.Credentials) > 0 {
 		all = append(all, credentialsTool)
 	}
+	if len(p.Skills) > 0 {
+		all = append(all, useSkillTool)
+	}
 	if len(p.ExtraTools) > 0 {
 		all = append(all, p.ExtraTools...)
 	}
@@ -242,6 +246,12 @@ type ChatParams struct {
 	// Credentials are the project's enabled credential names/env vars. Only the
 	// metadata travels with the turn; values are injected into command environments.
 	Credentials []credentials.Credential
+	// Skills are the installed skills enabled for this project (global default
+	// overridden by the project's toggles). The agent loads their instructions
+	// on demand with use_skill.
+	Skills []skills.Skill
+	// SkillsRoot is the directory installed skills live under (for use_skill).
+	SkillsRoot string
 	// DisabledTools are builtin tool names the user turned off in Settings;
 	// they are neither advertised to the model nor executable.
 	DisabledTools map[string]bool
@@ -448,6 +458,8 @@ func (p ChatParams) PrepareExecutor() {
 	}
 	p.Exec.SessionID = p.SessionID
 	p.Exec.Credentials = p.Credentials
+	p.Exec.Skills = p.Skills
+	p.Exec.SkillsRoot = p.SkillsRoot
 }
 
 func RunChat(ctx context.Context, p ChatParams) (*TurnResult, error) {
@@ -1044,6 +1056,24 @@ var credentialsTool = llm.Tool{
 	},
 }
 
+var useSkillTool = llm.Tool{
+	Type: "function",
+	Function: llm.ToolFunction{
+		Name:        "use_skill",
+		Description: "Load the full instructions of a skill enabled for this project by its id. The system prompt lists the available skills and what each teaches. Call this before starting a task that matches a skill's description, then follow the loaded instructions. Calling it again is cheap; do not rely on guesswork about a skill's contents.",
+		Parameters: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"id": map[string]any{
+					"type":        "string",
+					"description": "The skill id from the skills list in the system prompt (e.g. github-workflows).",
+				},
+			},
+			"required": []string{"id"},
+		},
+	},
+}
+
 var makePlanTool = llm.Tool{
 	Type: "function",
 	Function: llm.ToolFunction{
@@ -1549,7 +1579,7 @@ var tools = []llm.Tool{
 		Type: "function",
 		Function: llm.ToolFunction{
 			Name:        "create_skill",
-			Description: "Create or update a v1 skill the agent will have in later turns. Pass a lowercase dashed id, a one-line description, the skill's version (e.g. 1.0.0) and a one-line changelog, plus the SKILL.md body either as `content` or as a workspace `path` (write the file first with write_file — required for anything over 8 KB, because a large inline body is refused). The SKILL.md must be Markdown starting with a `#` heading. On an update the version must be greater than the installed one; the result reports the diff against the previous SKILL.md. The skill is installed enabled and injected into the system prompt on later turns. Use this to teach v1 a reusable procedure, checklist or project convention; see the v1-skills skill for the format.",
+			Description: "Create or update a v1 skill the agent will have in later turns. Pass a lowercase dashed id, a one-line description, the skill's version (e.g. 1.0.0) and a one-line changelog, plus the SKILL.md body either as `content` or as a workspace `path` (write the file first with write_file — required for anything over 8 KB, because a large inline body is refused). The SKILL.md must be Markdown starting with a `#` heading. On an update the version must be greater than the installed one; the result reports the diff against the previous SKILL.md. The skill is installed enabled and listed for use_skill on later turns. Use this to teach v1 a reusable procedure, checklist or project convention; see the v1-skills skill for the format.",
 			Parameters: map[string]any{
 				"type": "object",
 				"properties": map[string]any{

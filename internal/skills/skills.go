@@ -9,9 +9,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -417,33 +419,117 @@ func download(ctx context.Context, c *http.Client, url, dest string) error {
 	return nil
 }
 
-// SystemPrompt renders the SKILL.md contents of every enabled installed skill
-// for injection into the agent's system prompt.
-func SystemPrompt(root string, installed []Skill) string {
-	var b strings.Builder
+// Enabled resolves which installed skills are available in a project. An
+// explicit project toggle wins over the skill's global Enabled default.
+func Enabled(installed []Skill, toggles map[string]bool) []Skill {
+	out := make([]Skill, 0, len(installed))
 	for _, s := range installed {
-		if !s.Enabled || s.Dir == "" {
+		if s.Dir == "" {
 			continue
 		}
-		content, err := os.ReadFile(filepath.Join(root, s.Dir, "SKILL.md"))
-		if err != nil || strings.TrimSpace(string(content)) == "" {
-			continue
+		on := s.Enabled
+		if v, ok := toggles[s.ID]; ok {
+			on = v
+		} else if v, ok := toggles[s.Dir]; ok {
+			on = v
 		}
-		b.WriteString("\n---\n")
-		b.WriteString("## Skill: ")
-		b.WriteString(s.Name)
-		if s.Description != "" {
-			b.WriteString(" — ")
-			b.WriteString(s.Description)
+		if on {
+			out = append(out, s)
 		}
-		b.WriteString("\n")
-		b.WriteString(strings.TrimSpace(string(content)))
-		b.WriteString("\n")
 	}
-	if b.Len() == 0 {
+	return out
+}
+
+// CatalogPrompt lists the project's enabled skills compactly. The agent loads
+// a skill's full instructions on demand with the use_skill tool, instead of
+// every enabled SKILL.md being pasted into the system prompt on every turn.
+func CatalogPrompt(installed []Skill, toggles map[string]bool) string {
+	list := Enabled(installed, toggles)
+	if len(list) == 0 {
 		return ""
 	}
-	return "You have the following skills installed. Read their instructions and use them when the task matches.\n" + b.String()
+	var b strings.Builder
+	b.WriteString("You have skills available through the `use_skill` tool. Before starting a task that matches one of the skills below, call `use_skill` with its id to load its full instructions, then follow them. Do not assume a skill's contents until you have loaded it.\n")
+	for _, s := range list {
+		id := s.ID
+		if id == "" {
+			id = s.Dir
+		}
+		b.WriteString("\n- `")
+		b.WriteString(id)
+		b.WriteString("` (")
+		b.WriteString(s.Name)
+		b.WriteString(")")
+		if desc := strings.Join(strings.Fields(s.Description), " "); desc != "" {
+			b.WriteString(": ")
+			b.WriteString(desc)
+		}
+	}
+	b.WriteString("\n")
+	return b.String()
+}
+
+// Load returns a skill's full SKILL.md plus any supporting files (templates,
+// scripts, references), bounded so one pathological skill cannot flood the
+// context.
+func Load(root, id string) (string, error) {
+	if id == "" || id != filepath.Base(id) || strings.ContainsAny(id, `/\`) {
+		return "", os.ErrInvalid
+	}
+	dir := filepath.Join(root, id)
+	data, err := os.ReadFile(filepath.Join(dir, "SKILL.md"))
+	if err != nil {
+		return "", err
+	}
+	var b strings.Builder
+	b.WriteString(strings.TrimSpace(string(data)))
+
+	var files []string
+	err = filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			return nil
+		}
+		rel, err := filepath.Rel(dir, path)
+		if err != nil {
+			return err
+		}
+		rel = filepath.ToSlash(rel)
+		if rel == "SKILL.md" || strings.HasSuffix(rel, ".bak") || strings.HasPrefix(filepath.Base(rel), ".") {
+			return nil
+		}
+		files = append(files, rel)
+		return nil
+	})
+	if err != nil {
+		return "", err
+	}
+	sort.Strings(files)
+
+	const maxSupportBytes = 128 << 10
+	total := b.Len()
+	omitted := false
+	for _, rel := range files {
+		content, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(rel)))
+		if err != nil {
+			continue
+		}
+		if total+len(content) > maxSupportBytes {
+			omitted = true
+			break
+		}
+		b.WriteString("\n\n--- Supporting file: ")
+		b.WriteString(rel)
+		b.WriteString(" ---\n")
+		b.WriteString(strings.TrimSpace(string(content)))
+		total += len(content)
+	}
+	if omitted {
+		b.WriteString("\n\n(Additional supporting files were omitted because the skill is too large to load in one call.)")
+	}
+	return b.String(), nil
 }
 
 // sanitize turns a name into a safe directory name.

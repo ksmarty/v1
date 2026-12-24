@@ -11,6 +11,7 @@ import MemoriesPane from './MemoriesPane';
 import GitHubPane from './GitHubPane';
 import ProjectPane from './ProjectPane';
 import CredentialsPane from './CredentialsPane';
+import SkillsPane from './SkillsPane';
 import VercelMenu from './VercelMenu';
 import type { Memory } from '../types';
 import {
@@ -22,6 +23,7 @@ import {
   IconGitBranch,
   IconGitHub,
   IconKey,
+  IconBookmark,
   IconLayers,
   IconSettings,
   IconTerminal,
@@ -36,6 +38,7 @@ const TABS: { id: ChatTab; label: string; icon: ReactNode }[] = [
   { id: 'terminal', label: 'Terminal', icon: <IconTerminal className="h-4 w-4" /> },
   { id: 'git', label: 'Git', icon: <IconGitBranch className="h-4 w-4" /> },
   { id: 'credentials', label: 'Credentials', icon: <IconKey className="h-4 w-4" /> },
+  { id: 'skills', label: 'Skills', icon: <IconBookmark className="h-4 w-4" /> },
   { id: 'memories', label: 'Memories', icon: <IconBrain className="h-4 w-4" /> },
   { id: 'github', label: 'GitHub', icon: <IconGitHub className="h-4 w-4" /> },
   { id: 'project', label: 'Project', icon: <IconSettings className="h-4 w-4" /> },
@@ -250,6 +253,11 @@ export default function ChatPanel({
         {visited.has('credentials') && (
           <div className={tab === 'credentials' ? 'h-full min-h-0' : 'hidden'}>
             <CredentialsPane projectId={projectId} />
+          </div>
+        )}
+        {visited.has('skills') && (
+          <div className={tab === 'skills' ? 'h-full min-h-0' : 'hidden'}>
+            <SkillsPane projectId={projectId} />
           </div>
         )}
         {visited.has('memories') && (

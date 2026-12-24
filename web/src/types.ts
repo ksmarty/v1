@@ -291,6 +291,19 @@ export interface ProjectCredentialInput {
   disabled?: boolean;
 }
 
+/** A skill's metadata and effective state in one project. */
+export interface ProjectSkill {
+  id: string;
+  name: string;
+  description: string;
+  dir: string;
+  builtin?: boolean;
+  /** The skill's global enabled default. */
+  globalEnabled: boolean;
+  /** Effective state in this project (project override beats the global default). */
+  enabled: boolean;
+}
+
 export interface Project {
   id: string;
   name: string;

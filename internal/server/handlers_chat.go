@@ -692,7 +692,9 @@ func (s *Server) streamChatTurn(w http.ResponseWriter, r *http.Request, p *store
 	// into the system prompt before the turn starts.
 	mcpTools, _ := s.mcp.Sync(ctx)
 	params.ExtraTools = mcpTools
-	params.SkillsPrompt = s.skillsSystemPrompt()
+	params.SkillsPrompt = s.skillsSystemPrompt(p.SkillToggles)
+	params.Skills = s.enabledSkillsForProject(p.SkillToggles)
+	params.SkillsRoot = s.skillsRoot()
 	// The project may name one of the user's prompts; that beats their account
 	// default, which beats the legacy single override.
 	params.SystemPrompt = s.systemPromptForProject(userID, p)

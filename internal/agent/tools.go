@@ -31,6 +31,7 @@ import (
 	"v1/internal/mcp"
 	"v1/internal/memory"
 	"v1/internal/sanitize"
+	"v1/internal/skills"
 	"v1/internal/store"
 	"v1/internal/websearch"
 )
@@ -98,6 +99,10 @@ type Executor struct {
 	// Credentials are the project's enabled credentials, passed to child
 	// command environments and listed (names/env only) by the credentials tool.
 	Credentials []credentials.Credential
+	// Skills are the project's enabled skills; use_skill loads their full
+	// instructions from SkillsRoot on demand.
+	Skills     []skills.Skill
+	SkillsRoot string
 	// DisabledTools are builtin tool names turned off in Settings; calls are
 	// refused even if the model somehow sends one.
 	DisabledTools map[string]bool
@@ -419,6 +424,8 @@ func (e *Executor) execute(ctx context.Context, name, argsJSON string) (string, 
 		return e.runCommand(ctx, argsJSON)
 	case "credentials":
 		return e.credentialsTool()
+	case "use_skill":
+		return e.useSkill(argsJSON)
 	case "git":
 		return e.gitOp(ctx, argsJSON)
 	case "run_container":
@@ -474,6 +481,54 @@ func (e *Executor) credentialsTool() (string, error) {
 		items = append(items, map[string]string{"name": c.Name, "env": c.Env})
 	}
 	return toolResult(map[string]any{"credentials": items}), nil
+}
+
+// useSkill loads one enabled skill's SKILL.md and supporting files. The skill
+// list is limited to what is enabled for this project, so a disabled skill
+// cannot be loaded by guessing its id.
+func (e *Executor) useSkill(argsJSON string) (string, error) {
+	if len(e.Skills) == 0 {
+		return "", toolFail("UNAVAILABLE", "no skills are enabled for this project", false, "enable a skill in the project's Skills tab, then retry")
+	}
+	var args struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal([]byte(argsJSON), &args); err != nil {
+		return "", fmt.Errorf("invalid arguments: %w", err)
+	}
+	id := strings.TrimSpace(args.ID)
+	available := make([]string, 0, len(e.Skills))
+	var found *skills.Skill
+	for i := range e.Skills {
+		sk := &e.Skills[i]
+		key := sk.ID
+		if key == "" {
+			key = sk.Dir
+		}
+		available = append(available, key)
+		if key == id || sk.Dir == id {
+			found = sk
+		}
+	}
+	if found == nil {
+		if id == "" {
+			return "", toolFail("BAD_ARGUMENT", "id is required", true, "pass one of the enabled skill ids: "+strings.Join(available, ", "))
+		}
+		return "", toolFail("SKILL_NOT_FOUND", fmt.Sprintf("no enabled skill with id %q", id), true, "call use_skill with one of: "+strings.Join(available, ", "))
+	}
+	dir := found.Dir
+	if dir == "" {
+		dir = found.ID
+	}
+	content, err := skills.Load(e.SkillsRoot, dir)
+	if err != nil {
+		return "", toolFail("SKILL_UNAVAILABLE", fmt.Sprintf("cannot load skill %q: %v", dir, err), true, "tell the user the skill file is missing or unreadable")
+	}
+	return toolResult(map[string]any{
+		"id":      found.ID,
+		"name":    found.Name,
+		"content": content,
+	}), nil
 }
 
 // screenshotApp captures the current app preview; the image travels to the

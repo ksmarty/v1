@@ -354,6 +354,9 @@ CREATE TABLE pending_asks_v2 (
 		// JSON array of project-scoped credentials (secrets local to this
 		// project), separate from the user's global credential library.
 		"project_credentials": "ALTER TABLE projects ADD COLUMN project_credentials TEXT",
+		// JSON map of skill id -> enabled, overriding each skill's global
+		// enabled default for this project.
+		"skill_toggles": "ALTER TABLE projects ADD COLUMN skill_toggles TEXT",
 	}); err != nil {
 		return err
 	}
@@ -1050,8 +1053,12 @@ type Project struct {
 	// Credentials are secrets created inside this project, not in the global
 	// library. Their values are never included in API metadata responses.
 	Credentials []credentials.Credential
-	CreatedAt   int64
-	UpdatedAt   int64
+	// SkillToggles overrides each installed skill's global enabled state for
+	// this project, keyed by skill id. Only overrides differing from the
+	// global default are stored.
+	SkillToggles map[string]bool
+	CreatedAt    int64
+	UpdatedAt    int64
 }
 
 // CreateProject inserts a project, stamping created_at/updated_at.
@@ -1060,9 +1067,10 @@ func (s *Store) CreateProject(p *Project) error {
 	p.CreatedAt = t
 	p.UpdatedAt = t
 	toggles, _ := credentials.EncodeToggles(p.CredentialToggles)
-	_, err := s.db.Exec(`INSERT INTO projects (id, name, path, repo_url, preview_command, instructions, owner_id, auto_push, preview_disabled, vercel_enabled, github_tab, vercel_project, ephemeral, prompt_id, credential_toggles, created_at, updated_at)
-		VALUES (?, ?, ?, NULLIF(?, ''), NULLIF(?, ''), NULLIF(?, ''), NULLIF(?, ''), ?, ?, ?, NULLIF(?, ''), ?, ?, NULLIF(?, ''), NULLIF(?, ''), ?, ?)`,
-		p.ID, p.Name, p.Path, p.RepoURL, p.PreviewCommand, p.Instructions, p.OwnerID, boolInt(p.AutoPush), boolInt(p.PreviewDisabled), boolInt(p.VercelEnabled), p.GitHubTab, p.VercelProject, boolInt(p.Ephemeral), p.PromptID, toggles, p.CreatedAt, p.UpdatedAt)
+	skillToggles, _ := credentials.EncodeToggles(p.SkillToggles)
+	_, err := s.db.Exec(`INSERT INTO projects (id, name, path, repo_url, preview_command, instructions, owner_id, auto_push, preview_disabled, vercel_enabled, github_tab, vercel_project, ephemeral, prompt_id, credential_toggles, skill_toggles, created_at, updated_at)
+		VALUES (?, ?, ?, NULLIF(?, ''), NULLIF(?, ''), NULLIF(?, ''), NULLIF(?, ''), ?, ?, ?, NULLIF(?, ''), ?, ?, NULLIF(?, ''), NULLIF(?, ''), NULLIF(?, ''), ?, ?)`,
+		p.ID, p.Name, p.Path, p.RepoURL, p.PreviewCommand, p.Instructions, p.OwnerID, boolInt(p.AutoPush), boolInt(p.PreviewDisabled), boolInt(p.VercelEnabled), p.GitHubTab, p.VercelProject, boolInt(p.Ephemeral), p.PromptID, toggles, skillToggles, p.CreatedAt, p.UpdatedAt)
 	return err
 }
 
@@ -1072,9 +1080,9 @@ type scanner interface {
 
 func scanProject(row scanner) (*Project, error) {
 	var p Project
-	var repoURL, previewCmd, instructions, promptID, ownerID, githubTab, vercelProject, vercelMode, credentialToggles, projectCredentials sql.NullString
+	var repoURL, previewCmd, instructions, promptID, ownerID, githubTab, vercelProject, vercelMode, credentialToggles, projectCredentials, skillToggles sql.NullString
 	var autoPush, previewDisabled, vercelEnabled, ephemeral, archived int
-	if err := row.Scan(&p.ID, &p.Name, &p.Path, &repoURL, &previewCmd, &instructions, &ownerID, &autoPush, &previewDisabled, &vercelEnabled, &githubTab, &vercelProject, &vercelMode, &ephemeral, &archived, &p.CreatedAt, &p.UpdatedAt, &promptID, &credentialToggles, &projectCredentials); err != nil {
+	if err := row.Scan(&p.ID, &p.Name, &p.Path, &repoURL, &previewCmd, &instructions, &ownerID, &autoPush, &previewDisabled, &vercelEnabled, &githubTab, &vercelProject, &vercelMode, &ephemeral, &archived, &p.CreatedAt, &p.UpdatedAt, &promptID, &credentialToggles, &projectCredentials, &skillToggles); err != nil {
 		return nil, err
 	}
 	p.RepoURL = repoURL.String
@@ -1083,6 +1091,7 @@ func scanProject(row scanner) (*Project, error) {
 	p.PromptID = promptID.String
 	p.CredentialToggles = credentials.ParseToggles(credentialToggles.String)
 	p.Credentials = credentials.Parse(projectCredentials.String)
+	p.SkillToggles = credentials.ParseToggles(skillToggles.String)
 	p.OwnerID = ownerID.String
 	p.AutoPush = autoPush != 0
 	p.PreviewDisabled = previewDisabled != 0
@@ -1095,7 +1104,7 @@ func scanProject(row scanner) (*Project, error) {
 	return &p, nil
 }
 
-const projectCols = `id, name, path, repo_url, preview_command, instructions, owner_id, auto_push, preview_disabled, vercel_enabled, github_tab, vercel_project, vercel_mode, ephemeral, archived, created_at, updated_at, prompt_id, credential_toggles, project_credentials`
+const projectCols = `id, name, path, repo_url, preview_command, instructions, owner_id, auto_push, preview_disabled, vercel_enabled, github_tab, vercel_project, vercel_mode, ephemeral, archived, created_at, updated_at, prompt_id, credential_toggles, project_credentials, skill_toggles`
 
 // UpdateProjectAutoPush toggles the per-project auto-push flag.
 func (s *Store) UpdateProjectAutoPush(id string, autoPush bool) error {
@@ -1140,6 +1149,16 @@ func (s *Store) UpdateProjectCredentials(id string, list []credentials.Credentia
 		return err
 	}
 	_, err = s.db.Exec(`UPDATE projects SET project_credentials = NULLIF(?, ''), updated_at = ? WHERE id = ?`, raw, now(), id)
+	return err
+}
+
+// UpdateProjectSkillToggles stores the project's per-skill enable overrides.
+func (s *Store) UpdateProjectSkillToggles(id string, toggles map[string]bool) error {
+	raw, err := credentials.EncodeToggles(toggles)
+	if err != nil {
+		return err
+	}
+	_, err = s.db.Exec(`UPDATE projects SET skill_toggles = NULLIF(?, ''), updated_at = ? WHERE id = ?`, raw, now(), id)
 	return err
 }
 

@@ -46,9 +46,100 @@ func (s *Server) saveSkills(list []skills.Skill) error {
 	return s.st.SetSetting(keySkills, string(raw))
 }
 
-// skillsSystemPrompt renders the SKILL.md contents of enabled installed skills.
-func (s *Server) skillsSystemPrompt() string {
-	return skills.SystemPrompt(s.skillsRoot(), s.installedSkills())
+// skillsSystemPrompt renders the compact skill catalog for a project, taking
+// its per-skill enable overrides into account. The agent loads a skill's full
+// instructions on demand with use_skill.
+func (s *Server) skillsSystemPrompt(toggles map[string]bool) string {
+	return skills.CatalogPrompt(s.installedSkills(), toggles)
+}
+
+// enabledSkillsForProject returns the installed skills available in one
+// project, with the project's overrides beating each skill's global default.
+func (s *Server) enabledSkillsForProject(toggles map[string]bool) []skills.Skill {
+	return skills.Enabled(s.installedSkills(), toggles)
+}
+
+// handleGetProjectSkills lists installed skills with their effective enabled
+// state for this project.
+func (s *Server) handleGetProjectSkills(w http.ResponseWriter, r *http.Request) {
+	p := s.projectOr404(w, r)
+	if p == nil {
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"skills": projectSkillJSON(s.installedSkills(), p.SkillToggles)})
+}
+
+// handleSaveProjectSkills stores per-project overrides of the global skill
+// defaults. Only overrides differing from the default are persisted, so a
+// later global toggle still reaches this project.
+func (s *Server) handleSaveProjectSkills(w http.ResponseWriter, r *http.Request) {
+	p := s.projectOr404(w, r)
+	if p == nil {
+		return
+	}
+	var body struct {
+		Toggles map[string]bool `json:"toggles"`
+	}
+	if !decodeJSON(w, r, &body) {
+		return
+	}
+	installed := s.installedSkills()
+	byID := make(map[string]skills.Skill, len(installed)*2)
+	for _, sk := range installed {
+		if sk.ID != "" {
+			byID[sk.ID] = sk
+		}
+		if sk.Dir != "" {
+			byID[sk.Dir] = sk
+		}
+	}
+	clean := make(map[string]bool, len(body.Toggles))
+	for rawID, on := range body.Toggles {
+		id := strings.TrimSpace(rawID)
+		sk, ok := byID[id]
+		if !ok || on == sk.Enabled {
+			continue
+		}
+		clean[skillKey(sk)] = on
+	}
+	if err := s.st.UpdateProjectSkillToggles(p.ID, clean); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	p.SkillToggles = clean
+	writeJSON(w, http.StatusOK, map[string]any{"skills": projectSkillJSON(installed, clean)})
+}
+
+func skillKey(sk skills.Skill) string {
+	if sk.ID != "" {
+		return sk.ID
+	}
+	return sk.Dir
+}
+
+// projectSkillJSON reports each installed skill's metadata, global default and
+// effective enabled state in this project.
+func projectSkillJSON(installed []skills.Skill, toggles map[string]bool) []map[string]any {
+	out := make([]map[string]any, 0, len(installed))
+	for _, sk := range installed {
+		key := skillKey(sk)
+		on := sk.Enabled
+		if v, ok := toggles[sk.ID]; ok {
+			on = v
+		} else if v, ok := toggles[sk.Dir]; ok {
+			on = v
+		}
+		out = append(out, map[string]any{
+			"id":            key,
+			"name":          sk.Name,
+			"description":   sk.Description,
+			"dir":           sk.Dir,
+			"builtin":       sk.Builtin,
+			"globalEnabled": sk.Enabled,
+			"enabled":       on,
+		})
+	}
+	return out
 }
 
 // ensureBuiltinSkills seeds the skills every install should have. It runs once:

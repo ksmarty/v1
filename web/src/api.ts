@@ -47,6 +47,7 @@ import type {
   UserInfo,
   VercelDeploymentsResponse,
   VercelUserInfo,
+  ProjectSkill,
 } from './types';
 import type { LoadedExtension } from './types';
 import { debugBreadcrumb, debugError } from './debuglog';
@@ -435,6 +436,10 @@ export const api = {
     body: { toggles?: Record<string, boolean>; credentials?: ProjectCredentialInput[] },
   ) =>
     put<{ credentials: ProjectCredential[] }>(`/api/projects/${projectId}/credentials`, body),
+  getProjectSkills: (projectId: string) =>
+    request<{ skills: ProjectSkill[] }>(`/api/projects/${projectId}/skills`),
+  saveProjectSkills: (projectId: string, toggles: Record<string, boolean>) =>
+    put<{ skills: ProjectSkill[] }>(`/api/projects/${projectId}/skills`, { toggles }),
   updateProject: (id: string, body: { name?: string; previewCommand?: string; instructions?: string; promptId?: string; repoUrl?: string; autoPush?: boolean; previewDisabled?: boolean; vercelEnabled?: boolean; vercelMode?: 'auto' | 'on' | 'off'; githubTab?: 'auto' | 'on' | 'off'; ephemeral?: boolean }) =>
     patch<Project>(`/api/projects/${id}`, body),
   deleteProject: (id: string) => request<void>(`/api/projects/${id}`, { method: 'DELETE' }),

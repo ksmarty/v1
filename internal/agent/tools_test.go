@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"v1/internal/skills"
 	"v1/internal/store"
 )
 
@@ -618,4 +619,28 @@ func TestRunCommandKillsLeftoverChildren(t *testing.T) {
 		t.Fatalf("could not parse child pid from %q", parsed.Output)
 	}
 	waitProcessGone(t, pid)
+}
+
+func TestUseSkillLoadsOnlyEnabledSkill(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "demo")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "SKILL.md"), []byte("# Demo\nFollow these steps."), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	e := newTestExecutor(t)
+	e.SkillsRoot = root
+	e.Skills = []skills.Skill{{ID: "demo", Dir: "demo", Name: "Demo", Enabled: true}}
+	res, err := e.Execute(context.Background(), "use_skill", `{"id":"demo"}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(res, "Follow these steps.") {
+		t.Fatalf("use_skill result = %q", res)
+	}
+	if _, err := e.Execute(context.Background(), "use_skill", `{"id":"other"}`); err == nil {
+		t.Fatal("use_skill must reject a skill not enabled for the project")
+	}
 }
