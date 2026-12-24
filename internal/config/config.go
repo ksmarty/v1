@@ -27,6 +27,7 @@ type Config struct {
 	VercelClientSecret       string
 	VercelRefreshToken       string
 	VercelRedirectURI        string
+	MCPRedirectURI           string
 	AuthOIDCEnabled          bool
 	OIDCIssuer               string
 	OIDCClientID             string
@@ -120,6 +121,7 @@ func Load(version, commit string) Config {
 	c.VercelClientSecret = os.Getenv("V1_VERCEL_CLIENT_SECRET")
 	c.VercelRefreshToken = os.Getenv("V1_VERCEL_REFRESH_TOKEN")
 	c.VercelRedirectURI = os.Getenv("V1_VERCEL_REDIRECT_URI")
+	c.MCPRedirectURI = os.Getenv("V1_MCP_REDIRECT_URI")
 	if v := os.Getenv("V1_AUTH_OIDC_ENABLED"); v == "true" || v == "1" || v == "yes" {
 		c.AuthOIDCEnabled = true
 	}

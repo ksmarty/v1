@@ -39,6 +39,7 @@ type OAuthConfig struct {
 type OAuthTokens struct {
 	ClientID     string    `json:"clientId,omitempty"`
 	ClientSecret string    `json:"clientSecret,omitempty"`
+	RedirectURI  string    `json:"redirectUri,omitempty"`
 	AccessToken  string    `json:"accessToken,omitempty"`
 	RefreshToken string    `json:"refreshToken,omitempty"`
 	TokenURL     string    `json:"tokenUrl,omitempty"`
@@ -350,6 +351,7 @@ func ExchangeCode(ctx context.Context, client *http.Client, cfg *OAuthConfig, co
 	}
 	tokens.ClientID = clientID
 	tokens.ClientSecret = clientSecret
+	tokens.RedirectURI = redirectURI
 	tokens.Resource = cfg.Resource
 	return tokens, nil
 }
@@ -385,6 +387,7 @@ func RefreshAccessToken(ctx context.Context, client *http.Client, prev OAuthToke
 	}
 	tokens.ClientID = prev.ClientID
 	tokens.ClientSecret = prev.ClientSecret
+	tokens.RedirectURI = prev.RedirectURI
 	tokens.Resource = prev.Resource
 	return tokens, nil
 }

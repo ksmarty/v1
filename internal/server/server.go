@@ -318,7 +318,9 @@ func (s *Server) routes(m *http.ServeMux) {
 	m.HandleFunc("GET /api/mcp/status", s.handleMCPStatus)
 	m.HandleFunc("POST /api/mcp/test", s.handleMCPTest)
 	m.HandleFunc("POST /api/mcp/oauth/start", s.handleMCPOAuthStart)
+	m.HandleFunc("GET /api/auth/mcp/oauth/callback", s.handleMCPOAuthCallback)
 	m.HandleFunc("GET /api/mcp/oauth/callback", s.handleMCPOAuthCallback)
+	m.HandleFunc("POST /api/mcp/oauth/complete", s.handleMCPOAuthComplete)
 	m.HandleFunc("POST /api/mcp/oauth/disconnect", s.handleMCPOAuthDisconnect)
 
 	m.HandleFunc("GET /api/vercel/user", s.handleVercelUser)

@@ -110,6 +110,7 @@ All configuration is via environment variables:
 | `V1_VERCEL_TOKEN` | — | Vercel personal access token (see Vercel integration below). |
 | `V1_VERCEL_CLIENT_ID` / `V1_VERCEL_CLIENT_SECRET` | — | Vercel OAuth app credentials. |
 | `V1_VERCEL_REDIRECT_URI` | auto-derived | Pins the Vercel OAuth callback URI. |
+| `V1_MCP_REDIRECT_URI` | auto-derived | Pins the remote MCP OAuth callback URI. Defaults to `<origin>/api/auth/mcp/oauth/callback` (under `/api/auth/`, which the auth middleware leaves public because the authorization server redirects the browser there without a v1 session). |
 | `V1_CONTEXT_BUDGET` | `12000` | Token budget the context indicator and auto-compaction are computed against. |
 | `V1_CONTEXT_THRESHOLD` | `0.80` | Fraction of the context budget that triggers auto-compaction. |
 | `V1_SYSTEM_PROMPT` | built-in | Extra global system-prompt text appended to the built-in agent system prompt. |

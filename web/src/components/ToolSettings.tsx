@@ -279,6 +279,13 @@ function ToolSettings({
   const [oauth, setOAuth] = useState<Record<string, string>>({});
   const [oauthBusyId, setOAuthBusyId] = useState<string | null>(null);
   const [oauthNotice, setOAuthNotice] = useState<{ ok: boolean; text: string } | null>(null);
+  const [oauthManual, setOAuthManual] = useState<{
+    id: string;
+    name: string;
+    url: string;
+    redirectUri: string;
+  } | null>(null);
+  const [oauthManualInput, setOAuthManualInput] = useState('');
 
   // Skills (skillsmp)
   const [skills, setSkills] = useState<InstalledSkill[]>([]);
@@ -907,13 +914,37 @@ function ToolSettings({
   const connectMCP = async (srv: MCPServer) => {
     setOAuthBusyId(srv.id);
     setOAuthNotice(null);
+    setOAuthManual(null);
     try {
-      const { url } = await api.mcpOAuthStart(srv.id);
+      const { url, redirectUri, manual } = await api.mcpOAuthStart(srv.id);
+      if (manual) {
+        setOAuthManual({ id: srv.id, name: srv.name, url, redirectUri: redirectUri ?? '' });
+        setOAuthManualInput('');
+        setOAuthBusyId(null);
+        return;
+      }
       // Leave the app for the authorization server; it sends the browser back
       // to /settings when the user is done.
       window.location.href = url;
     } catch (e) {
       setOAuthNotice({ ok: false, text: errMsg(e) });
+      setOAuthBusyId(null);
+    }
+  };
+
+  const completeManualMCP = async () => {
+    if (!oauthManual || !oauthManualInput.trim()) return;
+    setOAuthBusyId(oauthManual.id);
+    setOAuthNotice(null);
+    try {
+      await api.mcpOAuthComplete(oauthManual.id, oauthManualInput.trim());
+      setOAuthManual(null);
+      setOAuthManualInput('');
+      setOAuthNotice({ ok: true, text: 'Authorized. The server connects on the next chat.' });
+      await load();
+    } catch (e) {
+      setOAuthNotice({ ok: false, text: errMsg(e) });
+    } finally {
       setOAuthBusyId(null);
     }
   };
@@ -1483,6 +1514,64 @@ function ToolSettings({
         >
           {oauthNotice.text}
         </p>
+      )}
+
+      {oauthManual && (
+        <div className="mt-3 rounded-lg border border-border-strong bg-surface/50 p-3 text-xs shadow-sm">
+          <p className="text-text">
+            Finish authorizing <span className="font-medium">{oauthManual.name}</span>. This server
+            only allows a localhost callback, so v1 cannot receive it directly from another
+            machine.
+          </p>
+          <p className="mt-1.5 text-faint">
+            Open the authorization page, approve access, then copy the URL from the browser's
+            address bar — even if it shows a connection error — and paste it below.
+          </p>
+          <div className="mt-2 flex flex-wrap items-center gap-2">
+            <a
+              href={oauthManual.url}
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex items-center gap-0.5 text-accent hover:underline"
+            >
+              Open authorization page
+              <IconExternalLink className="h-3 w-3" />
+            </a>
+            {oauthManual.redirectUri && (
+              <span className="break-all font-mono text-[10px] text-faint">
+                callback: {oauthManual.redirectUri}
+              </span>
+            )}
+          </div>
+          <div className="mt-2 flex flex-col gap-2 sm:flex-row">
+            <Input
+              value={oauthManualInput}
+              onChange={(e) => setOAuthManualInput(e.target.value)}
+              placeholder="http://127.0.0.1:8080/api/auth/mcp/oauth/callback?code=…&state=…"
+              autoComplete="off"
+              autoCorrect="off"
+              autoCapitalize="off"
+              spellCheck={false}
+            />
+            <div className="flex shrink-0 gap-2">
+              <Button
+                disabled={oauthBusyId === oauthManual.id || !oauthManualInput.trim()}
+                onClick={() => void completeManualMCP()}
+              >
+                {oauthBusyId === oauthManual.id ? '…' : 'Complete'}
+              </Button>
+              <Button
+                variant="ghost"
+                onClick={() => {
+                  setOAuthManual(null);
+                  setOAuthManualInput('');
+                }}
+              >
+                Cancel
+              </Button>
+            </div>
+          </div>
+        </div>
       )}
 
       {servers.length > 0 && (

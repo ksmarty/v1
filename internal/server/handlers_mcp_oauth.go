@@ -7,8 +7,11 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"net"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -129,20 +132,69 @@ func (p *pendingOAuth) take(state string) (mcpOAuthFlow, bool) {
 
 // oauthRedirectURI is where the authorization server sends the browser back.
 // It must match the URI registered with the client, so it is derived from the
-// request, honouring a reverse proxy's forwarded headers.
+// request, honouring a reverse proxy's forwarded headers. The callback lives
+// under /api/auth/ so it is exempt from the auth middleware: the authorization
+// server redirects the browser there without a v1 session, and the single-use
+// state + PKCE verifier are what prove the callback belongs to this flow.
+func requestHost(r *http.Request) string {
+	host := r.Host
+	if h := strings.TrimSpace(r.Header.Get("X-Forwarded-Host")); h != "" {
+		host = strings.TrimSpace(strings.Split(h, ",")[0])
+	}
+	return strings.TrimSpace(host)
+}
+
 func (s *Server) oauthRedirectURI(r *http.Request) string {
+	if s.cfg.MCPRedirectURI != "" {
+		return s.cfg.MCPRedirectURI
+	}
 	scheme := "http"
 	if r.TLS != nil {
 		scheme = "https"
 	}
 	if p := strings.TrimSpace(r.Header.Get("X-Forwarded-Proto")); p != "" {
-		scheme = strings.Split(p, ",")[0]
+		scheme = strings.TrimSpace(strings.Split(p, ",")[0])
 	}
-	host := r.Host
-	if h := strings.TrimSpace(r.Header.Get("X-Forwarded-Host")); h != "" {
-		host = strings.Split(h, ",")[0]
+	return scheme + "://" + requestHost(r) + "/api/auth/mcp/oauth/callback"
+}
+
+// loopbackRedirectURI is the fallback for authorization servers (Prismic, for
+// example) whose dynamic client registration only allows loopback callbacks.
+func (s *Server) loopbackRedirectURI() string {
+	return "http://127.0.0.1:" + strconv.Itoa(s.cfg.Port) + "/api/auth/mcp/oauth/callback"
+}
+
+func isLoopbackHost(host string) bool {
+	h := strings.TrimSpace(host)
+	if hh, _, err := net.SplitHostPort(h); err == nil {
+		h = hh
 	}
-	return scheme + "://" + strings.TrimSpace(host) + "/api/mcp/oauth/callback"
+	h = strings.ToLower(strings.Trim(h, "[]"))
+	return h == "localhost" || h == "127.0.0.1" || h == "::1"
+}
+
+func isLoopbackRedirect(raw string) bool {
+	u, err := url.Parse(raw)
+	return err == nil && isLoopbackHost(u.Host)
+}
+
+func (s *Server) registerMCPClient(ctx context.Context, cfg *mcp.OAuthConfig, redirectURI string) (string, string, string, error) {
+	if cfg.RegistrationEndpoint == "" {
+		return "", "", "", errors.New("this server does not support automatic client registration; configure a client id manually")
+	}
+	clientID, secret, err := mcp.RegisterClient(ctx, nil, cfg, redirectURI, "v1")
+	if err != nil && !isLoopbackRedirect(redirectURI) {
+		loop := s.loopbackRedirectURI()
+		if loop != redirectURI {
+			if id2, secret2, err2 := mcp.RegisterClient(ctx, nil, cfg, loop, "v1"); err2 == nil {
+				return id2, secret2, loop, nil
+			}
+		}
+	}
+	if err != nil {
+		return "", "", "", err
+	}
+	return clientID, secret, redirectURI, nil
 }
 
 // mcpRemoteServer finds a configured remote server by id.
@@ -183,18 +235,23 @@ func (s *Server) handleMCPOAuthStart(w http.ResponseWriter, r *http.Request) {
 	store := &oauthStore{s: s}
 	tokens, _ := store.load(body.ID)
 	redirectURI := s.oauthRedirectURI(r)
-	if tokens.ClientID == "" {
-		clientID, secret, err := mcp.RegisterClient(ctx, nil, discovered, redirectURI, "v1")
+	manual := false
+	if tokens.ClientID == "" || tokens.RedirectURI != redirectURI {
+		clientID, secret, usedURI, err := s.registerMCPClient(ctx, discovered, redirectURI)
 		if err != nil {
 			writeError(w, http.StatusBadGateway, err.Error())
 			return
 		}
-		tokens.ClientID, tokens.ClientSecret = clientID, secret
+		// A new registration means a new client id; the old grant belonged to
+		// the previous client and cannot be refreshed under the new one.
+		tokens = mcp.OAuthTokens{ClientID: clientID, ClientSecret: secret, RedirectURI: usedURI}
+		redirectURI = usedURI
 		if err := store.save(body.ID, tokens); err != nil {
 			writeError(w, http.StatusInternalServerError, "could not store the client registration")
 			return
 		}
 	}
+	manual = isLoopbackRedirect(redirectURI) && !isLoopbackHost(requestHost(r))
 
 	pkce, err := mcp.NewPKCE()
 	if err != nil {
@@ -217,14 +274,48 @@ func (s *Server) handleMCPOAuthStart(w http.ResponseWriter, r *http.Request) {
 	})
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"url": mcp.AuthorizeURL(discovered, tokens.ClientID, redirectURI, state, pkce.Challenge),
+		"url":         mcp.AuthorizeURL(discovered, tokens.ClientID, redirectURI, state, pkce.Challenge),
+		"redirectUri": redirectURI,
+		"manual":      manual,
 	})
+}
+
+// completeMCPOAuth exchanges the authorization code in q and stores the grant.
+// It is shared by the browser callback and the manual paste-back endpoint used
+// when the server's callback points at loopback instead of this v1 origin.
+func (s *Server) completeMCPOAuth(ctx context.Context, q url.Values, expectedID string) (string, error) {
+	if e := q.Get("error"); e != "" {
+		msg := e
+		if d := strings.TrimSpace(q.Get("error_description")); d != "" {
+			msg += ": " + d
+		}
+		return "", errors.New(msg)
+	}
+	if q.Get("code") == "" {
+		return "", errors.New("the callback URL has no authorization code")
+	}
+	flow, ok := s.mcpOAuthFlows.take(q.Get("state"))
+	if !ok {
+		return "", errors.New("this authorization link is no longer valid — start again")
+	}
+	if expectedID != "" && flow.serverID != expectedID {
+		return "", errors.New("this authorization link belongs to a different server")
+	}
+	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
+	defer cancel()
+	tokens, err := mcp.ExchangeCode(ctx, nil, &flow.cfg, q.Get("code"), flow.verifier, flow.clientID, flow.clientSecret, flow.redirectURI)
+	if err != nil {
+		return "", err
+	}
+	if err := (&oauthStore{s: s}).save(flow.serverID, *tokens); err != nil {
+		return "", errors.New("the server authorized but v1 could not store the token")
+	}
+	return flow.serverID, nil
 }
 
 // handleMCPOAuthCallback exchanges the authorization code and stores the grant,
 // then returns the browser to the settings page.
 func (s *Server) handleMCPOAuthCallback(w http.ResponseWriter, r *http.Request) {
-	q := r.URL.Query()
 	back := func(status, reason string) {
 		target := "/settings?mcp=" + status
 		if reason != "" {
@@ -232,28 +323,54 @@ func (s *Server) handleMCPOAuthCallback(w http.ResponseWriter, r *http.Request) 
 		}
 		http.Redirect(w, r, target, http.StatusFound)
 	}
-	if e := q.Get("error"); e != "" {
-		back("error", e+": "+q.Get("error_description"))
-		return
-	}
-	flow, ok := s.mcpOAuthFlows.take(q.Get("state"))
-	if !ok {
-		back("error", "this authorization link is no longer valid — start again")
-		return
-	}
-	ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
-	defer cancel()
-
-	tokens, err := mcp.ExchangeCode(ctx, nil, &flow.cfg, q.Get("code"), flow.verifier, flow.clientID, flow.clientSecret, flow.redirectURI)
-	if err != nil {
+	q := r.URL.Query()
+	if _, err := s.completeMCPOAuth(r.Context(), q, ""); err != nil {
 		back("error", err.Error())
 		return
 	}
-	if err := (&oauthStore{s: s}).save(flow.serverID, *tokens); err != nil {
-		back("error", "the server authorized but v1 could not store the token")
+	back("connected", "")
+}
+
+// handleMCPOAuthComplete accepts a pasted-back callback URL and finishes the
+// flow. It is the fallback when an authorization server only permits a
+// loopback redirect URI and v1 is accessed from another machine over the web.
+func (s *Server) handleMCPOAuthComplete(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		ID    string `json:"id"`
+		URL   string `json:"url"`
+		Code  string `json:"code"`
+		State string `json:"state"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&body); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
-	back("connected", "")
+	var q url.Values
+	if raw := strings.TrimSpace(body.URL); raw != "" {
+		u, err := url.Parse(raw)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "that is not a valid callback URL")
+			return
+		}
+		q = u.Query()
+		if len(q) == 0 {
+			q, err = url.ParseQuery(raw)
+			if err != nil {
+				writeError(w, http.StatusBadRequest, "that is not a valid callback URL")
+				return
+			}
+		}
+	} else if body.Code != "" {
+		q = url.Values{"code": {body.Code}, "state": {body.State}}
+	} else {
+		writeError(w, http.StatusBadRequest, "url is required")
+		return
+	}
+	if _, err := s.completeMCPOAuth(r.Context(), q, body.ID); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 // handleMCPOAuthDisconnect forgets a server's grant.
