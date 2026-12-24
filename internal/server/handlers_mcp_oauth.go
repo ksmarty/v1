@@ -17,10 +17,15 @@ import (
 	"time"
 
 	"v1/internal/mcp"
+	"v1/internal/store"
 )
 
 // mcpOAuthKey is the settings key holding one server's grant.
 func mcpOAuthKey(serverID string) string { return "mcp_oauth_" + serverID }
+
+// mcpOAuthFlowsKey holds in-flight authorization attempts so a callback still
+// completes after v1 restarts or is updated while the browser is at the AS.
+const mcpOAuthFlowsKey = "mcp_oauth_flows"
 
 // oauthStore persists grants and implements mcp.TokenSource.
 type oauthStore struct{ s *Server }
@@ -37,7 +42,8 @@ func (o *oauthStore) load(serverID string) (mcp.OAuthTokens, bool) {
 	return t, true
 }
 
-func (o *oauthStore) save(serverID string, t mcp.OAuthTokens) error {
+// saveLocked writes a grant; callers hold mcpTokenMu.
+func (o *oauthStore) saveLocked(serverID string, t mcp.OAuthTokens) error {
 	raw, err := json.Marshal(t)
 	if err != nil {
 		return err
@@ -45,10 +51,18 @@ func (o *oauthStore) save(serverID string, t mcp.OAuthTokens) error {
 	return o.s.st.SetSetting(mcpOAuthKey(serverID), string(raw))
 }
 
+func (o *oauthStore) save(serverID string, t mcp.OAuthTokens) error {
+	o.s.mcpTokenMu.Lock()
+	defer o.s.mcpTokenMu.Unlock()
+	return o.saveLocked(serverID, t)
+}
+
 // AccessToken returns a bearer token, refreshing an expired grant. No grant
 // means an empty token: the request goes out unauthenticated and the resulting
 // 401 is what tells the user to connect.
 func (o *oauthStore) AccessToken(ctx context.Context, serverID string) (string, error) {
+	o.s.mcpTokenMu.Lock()
+	defer o.s.mcpTokenMu.Unlock()
 	t, ok := o.load(serverID)
 	if !ok {
 		return "", nil
@@ -63,7 +77,7 @@ func (o *oauthStore) AccessToken(ctx context.Context, serverID string) (string, 
 	if err != nil {
 		return "", err
 	}
-	if err := o.save(serverID, *refreshed); err != nil {
+	if err := o.saveLocked(serverID, *refreshed); err != nil {
 		return "", err
 	}
 	return refreshed.AccessToken, nil
@@ -72,48 +86,80 @@ func (o *oauthStore) AccessToken(ctx context.Context, serverID string) (string, 
 // Invalidate expires the stored token so the next call refreshes it, keeping
 // the refresh token and the client registration.
 func (o *oauthStore) Invalidate(serverID string) {
+	o.s.mcpTokenMu.Lock()
+	defer o.s.mcpTokenMu.Unlock()
 	t, ok := o.load(serverID)
 	if !ok {
 		return
 	}
 	t.Expiry = time.Now().Add(-time.Hour)
-	_ = o.save(serverID, t)
+	_ = o.saveLocked(serverID, t)
 }
 
 // mcpOAuthFlow is one authorization attempt awaiting its redirect back.
 type mcpOAuthFlow struct {
-	serverID     string
-	verifier     string
-	clientID     string
-	clientSecret string
-	redirectURI  string
-	cfg          mcp.OAuthConfig
-	createdAt    time.Time
+	ServerID     string          `json:"serverId"`
+	Verifier     string          `json:"verifier"`
+	ClientID     string          `json:"clientId"`
+	ClientSecret string          `json:"clientSecret"`
+	RedirectURI  string          `json:"redirectUri"`
+	Cfg          mcp.OAuthConfig `json:"cfg"`
+	CreatedAt    time.Time       `json:"createdAt"`
 }
 
 // oauthFlowTTL bounds how long a started flow stays valid.
 const oauthFlowTTL = 15 * time.Minute
 
-// pendingOAuth holds in-flight flows, keyed by their state parameter.
+// pendingOAuth holds in-flight flows, keyed by their state parameter, persisted
+// in settings so restarts/updates do not invalidate an authorization link.
 type pendingOAuth struct {
-	mu    sync.Mutex
-	flows map[string]mcpOAuthFlow
+	mu sync.Mutex
+	st *store.Store
 }
 
-func newPendingOAuth() *pendingOAuth {
-	return &pendingOAuth{flows: map[string]mcpOAuthFlow{}}
+func newPendingOAuth(st *store.Store) *pendingOAuth {
+	return &pendingOAuth{st: st}
 }
 
-func (p *pendingOAuth) put(state string, f mcpOAuthFlow) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	// Opportunistically drop anything that has gone stale.
-	for k, v := range p.flows {
-		if time.Since(v.createdAt) > oauthFlowTTL {
-			delete(p.flows, k)
+func (p *pendingOAuth) load() map[string]mcpOAuthFlow {
+	flows := map[string]mcpOAuthFlow{}
+	raw, ok, err := p.st.GetSetting(mcpOAuthFlowsKey)
+	if err != nil || !ok || strings.TrimSpace(raw) == "" {
+		return flows
+	}
+	_ = json.Unmarshal([]byte(raw), &flows)
+	if flows == nil {
+		flows = map[string]mcpOAuthFlow{}
+	}
+	return flows
+}
+
+func (p *pendingOAuth) save(flows map[string]mcpOAuthFlow) error {
+	if len(flows) == 0 {
+		return p.st.DeleteSetting(mcpOAuthFlowsKey)
+	}
+	raw, err := json.Marshal(flows)
+	if err != nil {
+		return err
+	}
+	return p.st.SetSetting(mcpOAuthFlowsKey, string(raw))
+}
+
+func pruneOAuthFlows(flows map[string]mcpOAuthFlow) {
+	for k, v := range flows {
+		if time.Since(v.CreatedAt) > oauthFlowTTL {
+			delete(flows, k)
 		}
 	}
-	p.flows[state] = f
+}
+
+func (p *pendingOAuth) put(state string, f mcpOAuthFlow) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	flows := p.load()
+	pruneOAuthFlows(flows)
+	flows[state] = f
+	return p.save(flows)
 }
 
 func (p *pendingOAuth) take(state string) (mcpOAuthFlow, bool) {
@@ -122,12 +168,17 @@ func (p *pendingOAuth) take(state string) (mcpOAuthFlow, bool) {
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	f, ok := p.flows[state]
-	delete(p.flows, state) // single use
-	if !ok || time.Since(f.createdAt) > oauthFlowTTL {
-		return mcpOAuthFlow{}, false
+	flows := p.load()
+	before := len(flows)
+	pruneOAuthFlows(flows)
+	f, ok := flows[state]
+	if ok {
+		delete(flows, state) // single use
 	}
-	return f, true
+	if ok || len(flows) != before {
+		_ = p.save(flows)
+	}
+	return f, ok && time.Since(f.CreatedAt) <= oauthFlowTTL
 }
 
 // oauthRedirectURI is where the authorization server sends the browser back.
@@ -235,23 +286,21 @@ func (s *Server) handleMCPOAuthStart(w http.ResponseWriter, r *http.Request) {
 	store := &oauthStore{s: s}
 	tokens, _ := store.load(body.ID)
 	redirectURI := s.oauthRedirectURI(r)
-	manual := false
+	// Reuse the stored client registration only when it matches this redirect
+	// URI. Otherwise register a client for this attempt, but keep any existing
+	// grant intact until the new authorization actually succeeds — wiping it
+	// here would destroy a still-refreshable token just because the flow was
+	// started again (or the redirect origin changed).
 	if tokens.ClientID == "" || tokens.RedirectURI != redirectURI {
 		clientID, secret, usedURI, err := s.registerMCPClient(ctx, discovered, redirectURI)
 		if err != nil {
 			writeError(w, http.StatusBadGateway, err.Error())
 			return
 		}
-		// A new registration means a new client id; the old grant belonged to
-		// the previous client and cannot be refreshed under the new one.
 		tokens = mcp.OAuthTokens{ClientID: clientID, ClientSecret: secret, RedirectURI: usedURI}
 		redirectURI = usedURI
-		if err := store.save(body.ID, tokens); err != nil {
-			writeError(w, http.StatusInternalServerError, "could not store the client registration")
-			return
-		}
 	}
-	manual = isLoopbackRedirect(redirectURI) && !isLoopbackHost(requestHost(r))
+	manual := isLoopbackRedirect(redirectURI) && !isLoopbackHost(requestHost(r))
 
 	pkce, err := mcp.NewPKCE()
 	if err != nil {
@@ -263,15 +312,18 @@ func (s *Server) handleMCPOAuthStart(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "could not generate a state parameter")
 		return
 	}
-	s.mcpOAuthFlows.put(state, mcpOAuthFlow{
-		serverID:     body.ID,
-		verifier:     pkce.Verifier,
-		clientID:     tokens.ClientID,
-		clientSecret: tokens.ClientSecret,
-		redirectURI:  redirectURI,
-		cfg:          *discovered,
-		createdAt:    time.Now(),
-	})
+	if err := s.mcpOAuthFlows.put(state, mcpOAuthFlow{
+		ServerID:     body.ID,
+		Verifier:     pkce.Verifier,
+		ClientID:     tokens.ClientID,
+		ClientSecret: tokens.ClientSecret,
+		RedirectURI:  redirectURI,
+		Cfg:          *discovered,
+		CreatedAt:    time.Now(),
+	}); err != nil {
+		writeError(w, http.StatusInternalServerError, "could not store the authorization flow")
+		return
+	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"url":         mcp.AuthorizeURL(discovered, tokens.ClientID, redirectURI, state, pkce.Challenge),
@@ -298,19 +350,19 @@ func (s *Server) completeMCPOAuth(ctx context.Context, q url.Values, expectedID 
 	if !ok {
 		return "", errors.New("this authorization link is no longer valid — start again")
 	}
-	if expectedID != "" && flow.serverID != expectedID {
+	if expectedID != "" && flow.ServerID != expectedID {
 		return "", errors.New("this authorization link belongs to a different server")
 	}
 	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
-	tokens, err := mcp.ExchangeCode(ctx, nil, &flow.cfg, q.Get("code"), flow.verifier, flow.clientID, flow.clientSecret, flow.redirectURI)
+	tokens, err := mcp.ExchangeCode(ctx, nil, &flow.Cfg, q.Get("code"), flow.Verifier, flow.ClientID, flow.ClientSecret, flow.RedirectURI)
 	if err != nil {
 		return "", err
 	}
-	if err := (&oauthStore{s: s}).save(flow.serverID, *tokens); err != nil {
+	if err := (&oauthStore{s: s}).save(flow.ServerID, *tokens); err != nil {
 		return "", errors.New("the server authorized but v1 could not store the token")
 	}
-	return flow.serverID, nil
+	return flow.ServerID, nil
 }
 
 // handleMCPOAuthCallback exchanges the authorization code and stores the grant,
@@ -386,7 +438,10 @@ func (s *Server) handleMCPOAuthDisconnect(w http.ResponseWriter, r *http.Request
 		writeError(w, http.StatusBadRequest, "id is required")
 		return
 	}
-	if err := s.st.SetSetting(mcpOAuthKey(body.ID), ""); err != nil {
+	s.mcpTokenMu.Lock()
+	err := s.st.DeleteSetting(mcpOAuthKey(body.ID))
+	s.mcpTokenMu.Unlock()
+	if err != nil {
 		writeError(w, http.StatusInternalServerError, "could not clear the stored token")
 		return
 	}

@@ -1652,10 +1652,10 @@ function ToolSettings({
                       )}
                     </button>
                     {srv.url &&
-                      (oauth[srv.id] === 'connected' ? (
+                      (oauth[srv.id] === 'connected' || oauth[srv.id] === 'refreshable' ? (
                         <button
                           type="button"
-                          title="Authorized — click to disconnect"
+                          title="Authorized — token refreshes automatically; click to disconnect"
                           aria-label={`Disconnect authorization for ${srv.name}`}
                           onClick={() => void disconnectMCP(srv)}
                           className="shrink-0 rounded-md bg-emerald-950 px-1.5 py-0.5 text-[10px] text-emerald-400 transition-colors hover:bg-emerald-900"

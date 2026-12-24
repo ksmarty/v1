@@ -81,6 +81,10 @@ type Server struct {
 	// Redirect (authorization-code) flow states, keyed by the OAuth state.
 	oauthCodeFlows map[string]*githubOAuthFlow
 
+	// mcpTokenMu serializes MCP OAuth grant load/refresh/save so a rotated
+	// refresh token cannot be lost to concurrent tool calls.
+	mcpTokenMu sync.Mutex
+
 	// scopes caches the GitHub OAuth scope catalog fetched from GitHub's docs.
 	scopesMu     sync.Mutex
 	scopes       []GitHubScope
@@ -115,7 +119,7 @@ func New(cfg config.Config, st *store.Store) *Server {
 		ask:            askRegistry{reqs: map[string]*askRequest{}},
 		clientLogs:     newClientLogs(),
 		piModels:       newPiModelCache(),
-		mcpOAuthFlows:  newPendingOAuth(),
+		mcpOAuthFlows:  newPendingOAuth(st),
 	}
 	s.harnessReady = make(chan struct{})
 	if !cfg.HarnessEnabled() {

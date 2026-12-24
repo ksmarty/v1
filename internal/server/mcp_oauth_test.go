@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -8,7 +9,11 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync"
 	"testing"
+	"time"
+
+	"v1/internal/mcp"
 )
 
 // newFakeMCPAuthServer stands in for a remote MCP server's authorization
@@ -55,14 +60,38 @@ func newFakeMCPAuthServerPolicy(t *testing.T, loopbackOnly bool) *httptest.Serve
 		}
 		io.WriteString(w, `{"client_id":"cid-1","client_secret":"secret-1"}`)
 	})
+	var refreshMu sync.Mutex
+	refreshUsed := false
 	mux.HandleFunc("/token", func(w http.ResponseWriter, r *http.Request) {
 		_ = r.ParseForm()
-		if r.PostForm.Get("grant_type") != "authorization_code" || r.PostForm.Get("code") == "" {
+		switch r.PostForm.Get("grant_type") {
+		case "authorization_code":
+			if r.PostForm.Get("code") == "" {
+				w.WriteHeader(http.StatusBadRequest)
+				io.WriteString(w, `{"error":"invalid_grant"}`)
+				return
+			}
+			io.WriteString(w, `{"access_token":"tok-1","refresh_token":"ref-1","expires_in":3600}`)
+		case "refresh_token":
+			if r.PostForm.Get("refresh_token") != "ref-1" {
+				w.WriteHeader(http.StatusBadRequest)
+				io.WriteString(w, `{"error":"invalid_grant"}`)
+				return
+			}
+			refreshMu.Lock()
+			if refreshUsed {
+				refreshMu.Unlock()
+				w.WriteHeader(http.StatusBadRequest)
+				io.WriteString(w, `{"error":"invalid_grant"}`)
+				return
+			}
+			refreshUsed = true
+			refreshMu.Unlock()
+			io.WriteString(w, `{"access_token":"tok-2","refresh_token":"ref-2","expires_in":3600}`)
+		default:
 			w.WriteHeader(http.StatusBadRequest)
-			io.WriteString(w, `{"error":"invalid_grant"}`)
-			return
+			io.WriteString(w, `{"error":"unsupported_grant_type"}`)
 		}
-		io.WriteString(w, `{"access_token":"tok-1","refresh_token":"ref-1","expires_in":3600}`)
 	})
 	srv = httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
@@ -297,5 +326,194 @@ func TestMCPOAuthStartReportsDiscoveryFailure(t *testing.T) {
 	}
 	if !strings.Contains(rr.Body.String(), "OAuth metadata") {
 		t.Fatalf("error = %s, want it to mention the missing metadata", rr.Body)
+	}
+}
+
+func TestMCPOAuthFlowSurvivesServerRestart(t *testing.T) {
+	as := newFakeMCPAuthServer(t)
+	s1, adminCookie, _ := newAuthServer(t)
+	do := func(s *Server, method, path, body string) *httptest.ResponseRecorder {
+		var r *http.Request
+		if body == "" {
+			r = httptest.NewRequest(method, path, nil)
+		} else {
+			r = httptest.NewRequest(method, path, strings.NewReader(body))
+		}
+		r.Header.Set("Cookie", cookieHeader(adminCookie))
+		rr := httptest.NewRecorder()
+		s.Handler().ServeHTTP(rr, r)
+		return rr
+	}
+	if rr := do(s1, "PUT", "/api/settings", fmt.Sprintf(`{"mcp":[{"id":"r1","name":"Remote","url":%q}]}`, as.URL+"/mcp")); rr.Code != http.StatusOK {
+		t.Fatalf("save settings = %d: %s", rr.Code, rr.Body)
+	}
+	rr := do(s1, "POST", "/api/mcp/oauth/start", `{"id":"r1"}`)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("start = %d: %s", rr.Code, rr.Body)
+	}
+	var start struct {
+		URL string `json:"url"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &start); err != nil {
+		t.Fatal(err)
+	}
+	u, err := url.Parse(start.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := u.Query().Get("state")
+
+	// An update/restart replaces the Server over the same store while the user
+	// is still at the authorization server.
+	s2 := New(s1.cfg, s1.st)
+	req := httptest.NewRequest("GET", "/api/auth/mcp/oauth/callback?code=the-code&state="+url.QueryEscape(state), nil)
+	rr = httptest.NewRecorder()
+	s2.Handler().ServeHTTP(rr, req)
+	if rr.Code != http.StatusFound || !strings.Contains(rr.Header().Get("Location"), "mcp=connected") {
+		t.Fatalf("callback after restart = %d %q", rr.Code, rr.Header().Get("Location"))
+	}
+	rr = do(s2, "GET", "/api/mcp/status", "")
+	var status struct {
+		OAuth map[string]string `json:"oauth"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &status); err != nil {
+		t.Fatal(err)
+	}
+	if status.OAuth["r1"] != "connected" {
+		t.Fatalf("oauth status after restart callback = %v", status.OAuth)
+	}
+}
+
+func TestMCPOAuthStartKeepsExistingGrant(t *testing.T) {
+	as := newLoopbackOnlyMCPAuthServer(t)
+	s, adminCookie, _ := newAuthServer(t)
+	do := func(method, path, body string) *httptest.ResponseRecorder {
+		var r *http.Request
+		if body == "" {
+			r = httptest.NewRequest(method, path, nil)
+		} else {
+			r = httptest.NewRequest(method, path, strings.NewReader(body))
+		}
+		r.Header.Set("Cookie", cookieHeader(adminCookie))
+		rr := httptest.NewRecorder()
+		s.Handler().ServeHTTP(rr, r)
+		return rr
+	}
+	if rr := do("PUT", "/api/settings", fmt.Sprintf(`{"mcp":[{"id":"r1","name":"Remote","url":%q}]}`, as.URL+"/mcp")); rr.Code != http.StatusOK {
+		t.Fatalf("save settings = %d: %s", rr.Code, rr.Body)
+	}
+	// Start + complete the manual loopback flow from a public origin.
+	req := httptest.NewRequest("POST", "/api/mcp/oauth/start", strings.NewReader(`{"id":"r1"}`))
+	req.Host = "v1.example.com"
+	req.Header.Set("X-Forwarded-Proto", "https")
+	req.Header.Set("Cookie", cookieHeader(adminCookie))
+	rr := httptest.NewRecorder()
+	s.Handler().ServeHTTP(rr, req)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("start = %d: %s", rr.Code, rr.Body)
+	}
+	var start struct {
+		URL         string `json:"url"`
+		RedirectURI string `json:"redirectUri"`
+		Manual      bool   `json:"manual"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &start); err != nil {
+		t.Fatal(err)
+	}
+	u, _ := url.Parse(start.URL)
+	callback := start.RedirectURI + "?code=the-code&state=" + url.QueryEscape(u.Query().Get("state"))
+	if rr = do("POST", "/api/mcp/oauth/complete", fmt.Sprintf(`{"id":"r1","url":%q}`, callback)); rr.Code != http.StatusOK {
+		t.Fatalf("complete = %d: %s", rr.Code, rr.Body)
+	}
+	before, ok := (&oauthStore{s: s}).load("r1")
+	if !ok || before.AccessToken != "tok-1" || before.RefreshToken != "ref-1" {
+		t.Fatalf("grant after auth = %+v", before)
+	}
+
+	// Starting again from the public origin has a different redirect URI, which
+	// registers a fresh client — but must not wipe the working grant.
+	req = httptest.NewRequest("POST", "/api/mcp/oauth/start", strings.NewReader(`{"id":"r1"}`))
+	req.Host = "v1.example.com"
+	req.Header.Set("X-Forwarded-Proto", "https")
+	req.Header.Set("Cookie", cookieHeader(adminCookie))
+	rr = httptest.NewRecorder()
+	s.Handler().ServeHTTP(rr, req)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("second start = %d: %s", rr.Code, rr.Body)
+	}
+	after, ok := (&oauthStore{s: s}).load("r1")
+	if !ok || after.AccessToken != before.AccessToken || after.RefreshToken != before.RefreshToken {
+		t.Fatalf("starting a new flow wiped the existing grant: %+v -> %+v", before, after)
+	}
+}
+
+func TestMCPOAuthRefreshAfterRestartIsSerialized(t *testing.T) {
+	as := newFakeMCPAuthServer(t)
+	s1, adminCookie, _ := newAuthServer(t)
+	req := httptest.NewRequest("PUT", "/api/settings", strings.NewReader(fmt.Sprintf(`{"mcp":[{"id":"r1","name":"Remote","url":%q}]}`, as.URL+"/mcp")))
+	req.Header.Set("Cookie", cookieHeader(adminCookie))
+	rr := httptest.NewRecorder()
+	s1.Handler().ServeHTTP(rr, req)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("save = %d: %s", rr.Code, rr.Body)
+	}
+	if err := (&oauthStore{s: s1}).save("r1", mcp.OAuthTokens{
+		ClientID:     "cid-1",
+		ClientSecret: "secret-1",
+		RedirectURI:  "https://v1.example.com/api/auth/mcp/oauth/callback",
+		AccessToken:  "expired",
+		RefreshToken: "ref-1",
+		TokenURL:     as.URL + "/token",
+		Resource:     as.URL + "/mcp",
+		Expiry:       time.Now().Add(-time.Hour),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Restart over the same store; the refreshable grant must survive.
+	s2 := New(s1.cfg, s1.st)
+	store := &oauthStore{s: s2}
+	if got := s2.mcpOAuthStatus()["r1"]; got != "refreshable" {
+		t.Fatalf("status after restart = %q, want refreshable", got)
+	}
+
+	// Concurrent calls must share one refresh so a rotating refresh token is
+	// not consumed twice.
+	const n = 5
+	var wg sync.WaitGroup
+	errs := make(chan error, n)
+	toks := make(chan string, n)
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			tok, err := store.AccessToken(context.Background(), "r1")
+			if err != nil {
+				errs <- err
+				return
+			}
+			toks <- tok
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	close(toks)
+	for err := range errs {
+		t.Fatalf("refresh failed: %v", err)
+	}
+	for tok := range toks {
+		if tok != "tok-2" {
+			t.Fatalf("access token = %q, want refreshed tok-2", tok)
+		}
+	}
+	final, ok := store.load("r1")
+	if !ok || final.AccessToken != "tok-2" || final.RefreshToken != "ref-2" {
+		t.Fatalf("refreshed grant = %+v", final)
+	}
+	if final.ClientID != "cid-1" || final.ClientSecret != "secret-1" || final.RedirectURI == "" {
+		t.Fatalf("refresh lost client details: %+v", final)
+	}
+	if got := s2.mcpOAuthStatus()["r1"]; got != "connected" {
+		t.Fatalf("status after refresh = %q, want connected", got)
 	}
 }
