@@ -94,8 +94,12 @@ type Executor struct {
 	// current chat session (nil when the turn cannot rename).
 	OnSessionRename func(string)
 	MCP             *mcp.Manager // optional: namespaced mcp_<server>_<tool> tools
-	Perm            Resolver     // optional: gates tool calls via allow/deny/ask
-	PlanMode        bool         // read-only planning turn: state-changing tools refused
+	// MCPAllowed is the effective set of MCP servers enabled for this
+	// project. Nil lets every configured server through (callers that did not
+	// resolve project overrides).
+	MCPAllowed map[string]bool
+	Perm       Resolver // optional: gates tool calls via allow/deny/ask
+	PlanMode   bool     // read-only planning turn: state-changing tools refused
 	// Credentials are the project's enabled credentials, passed to child
 	// command environments and listed (names/env only) by the credentials tool.
 	Credentials []credentials.Credential
@@ -568,6 +572,9 @@ func (e *Executor) mcpCall(ctx context.Context, name, argsJSON string) (string, 
 		return "", fmt.Errorf("malformed MCP tool name %q", name)
 	}
 	serverID, toolName := rest[:idx], rest[idx+1:]
+	if e.MCPAllowed != nil && !e.MCPAllowed[serverID] {
+		return "", fmt.Errorf("MCP server %q is disabled for this project", serverID)
+	}
 	detail := toolName
 	var args map[string]any
 	if err := json.Unmarshal([]byte(argsJSON), &args); err != nil {

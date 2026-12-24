@@ -690,8 +690,10 @@ func (s *Server) streamChatTurn(w http.ResponseWriter, r *http.Request, p *store
 	}
 	// Sync MCP servers (cheap when already connected) and load enabled skills
 	// into the system prompt before the turn starts.
-	mcpTools, _ := s.mcp.Sync(ctx)
+	servers := s.mcpServers()
+	mcpTools, _ := s.mcp.Sync(ctx, p.McpToggles)
 	params.ExtraTools = mcpTools
+	mcpAllowed := mcpAllowedMap(servers, p.McpToggles)
 	params.SkillsPrompt = s.skillsSystemPrompt(p.SkillToggles)
 	params.Skills = s.enabledSkillsForProject(p.SkillToggles)
 	params.SkillsRoot = s.skillsRoot()
@@ -790,6 +792,7 @@ func (s *Server) streamChatTurn(w http.ResponseWriter, r *http.Request, p *store
 		},
 		Store:         s.st,
 		MCP:           s.mcp,
+		MCPAllowed:    mcpAllowed,
 		GithubToken:   s.githubToken(userID),
 		Credentials:   params.Credentials,
 		WebSearchKey:  params.WebSearchKey,

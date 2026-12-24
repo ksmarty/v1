@@ -211,8 +211,8 @@ v1 is multi-user: each person gets their own account, settings and projects.
   agent credentials, thinking defaults and permission modes are
   personal. Anything a user hasn't set falls back to the shared/global value
   (or the environment). Instance-level configuration (OAuth app credentials,
-  MCP servers, skills) is shared, with per-project skill enable/disable
-  overrides. The base system prompt is built into the app
+  MCP servers, skills) is shared, with per-project skill and MCP
+  enable/disable overrides. The base system prompt is built into the app
   and shown read-only in Settings.
 - **OIDC sign-in** auto-provisions an account on first login (keyed by the
   verified email).

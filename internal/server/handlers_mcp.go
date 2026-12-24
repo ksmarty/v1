@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -36,6 +37,96 @@ func (s *Server) saveMCPServers(servers []mcp.ServerConfig) error {
 		return err
 	}
 	return s.st.SetSetting(keyMCP, string(raw))
+}
+
+func mcpEffectiveEnabled(cfg mcp.ServerConfig, toggles map[string]bool) bool {
+	on := cfg.IsEnabled()
+	if v, ok := toggles[cfg.ID]; ok {
+		on = v
+	}
+	return on
+}
+
+// mcpAllowedMap resolves each configured server's effective enabled state for
+// a project. The result gates mcpCall on the executor side as well as the
+// tools handed to the model.
+func mcpAllowedMap(servers []mcp.ServerConfig, toggles map[string]bool) map[string]bool {
+	out := make(map[string]bool, len(servers))
+	for _, cfg := range servers {
+		out[cfg.ID] = mcpEffectiveEnabled(cfg, toggles)
+	}
+	return out
+}
+
+// projectMCPJSON reports each configured MCP server's metadata, global default
+// and effective enabled state in this project.
+func projectMCPJSON(servers []mcp.ServerConfig, toggles map[string]bool) []map[string]any {
+	out := make([]map[string]any, 0, len(servers))
+	for _, cfg := range servers {
+		row := map[string]any{
+			"id":            cfg.ID,
+			"name":          cfg.Name,
+			"type":          "stdio",
+			"globalEnabled": cfg.IsEnabled(),
+			"enabled":       mcpEffectiveEnabled(cfg, toggles),
+		}
+		if cfg.URL != "" {
+			row["type"] = "http"
+			row["url"] = cfg.URL
+		} else {
+			row["command"] = cfg.Command
+		}
+		out = append(out, row)
+	}
+	return out
+}
+
+// handleGetProjectMCP lists configured MCP servers with their effective
+// enabled state for this project.
+func (s *Server) handleGetProjectMCP(w http.ResponseWriter, r *http.Request) {
+	p := s.projectOr404(w, r)
+	if p == nil {
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"servers": projectMCPJSON(s.mcpServers(), p.McpToggles)})
+}
+
+// handleSaveProjectMCP stores per-project overrides of the global MCP defaults.
+// Only overrides differing from the global default are persisted, so a later
+// global toggle still reaches this project.
+func (s *Server) handleSaveProjectMCP(w http.ResponseWriter, r *http.Request) {
+	p := s.projectOr404(w, r)
+	if p == nil {
+		return
+	}
+	var body struct {
+		Toggles map[string]bool `json:"toggles"`
+	}
+	if !decodeJSON(w, r, &body) {
+		return
+	}
+	servers := s.mcpServers()
+	byID := make(map[string]mcp.ServerConfig, len(servers))
+	for _, cfg := range servers {
+		if cfg.ID != "" {
+			byID[cfg.ID] = cfg
+		}
+	}
+	clean := make(map[string]bool, len(body.Toggles))
+	for rawID, on := range body.Toggles {
+		id := strings.TrimSpace(rawID)
+		cfg, ok := byID[id]
+		if !ok || on == cfg.IsEnabled() {
+			continue
+		}
+		clean[id] = on
+	}
+	if err := s.st.UpdateProjectMcpToggles(p.ID, clean); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	p.McpToggles = clean
+	writeJSON(w, http.StatusOK, map[string]any{"servers": projectMCPJSON(servers, clean)})
 }
 
 // handleMCPTest connects to a candidate server config and reports its tools,

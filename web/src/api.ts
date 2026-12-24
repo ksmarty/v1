@@ -32,6 +32,7 @@ import type {
   PreviewStatus,
   ProjectCredential,
   ProjectCredentialInput,
+  ProjectMCP,
   ProviderUsage,
   Project,
   Provider,
@@ -440,6 +441,10 @@ export const api = {
     request<{ skills: ProjectSkill[] }>(`/api/projects/${projectId}/skills`),
   saveProjectSkills: (projectId: string, toggles: Record<string, boolean>) =>
     put<{ skills: ProjectSkill[] }>(`/api/projects/${projectId}/skills`, { toggles }),
+  getProjectMCP: (projectId: string) =>
+    request<{ servers: ProjectMCP[] }>(`/api/projects/${projectId}/mcp`),
+  saveProjectMCP: (projectId: string, toggles: Record<string, boolean>) =>
+    put<{ servers: ProjectMCP[] }>(`/api/projects/${projectId}/mcp`, { toggles }),
   updateProject: (id: string, body: { name?: string; previewCommand?: string; instructions?: string; promptId?: string; repoUrl?: string; autoPush?: boolean; previewDisabled?: boolean; vercelEnabled?: boolean; vercelMode?: 'auto' | 'on' | 'off'; githubTab?: 'auto' | 'on' | 'off'; ephemeral?: boolean }) =>
     patch<Project>(`/api/projects/${id}`, body),
   deleteProject: (id: string) => request<void>(`/api/projects/${id}`, { method: 'DELETE' }),

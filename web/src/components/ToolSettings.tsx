@@ -231,12 +231,15 @@ function ExtensionToolCard({ tool }: { tool: LoadedTool }) {
  */
 function ToolSettings({
   initialTab = 'mcp',
+  tabs,
   initialPermissionMode,
   onPermissionSaved,
   onPermissionModeChange,
 }: {
   /** Tab to show when the dialog opens (used for deep links). */
   initialTab?: ToolsTab;
+  /** Restrict which sections are shown (defaults to all sections). */
+  tabs?: readonly ToolsTab[];
   /** Initial permission mode (from the chat header) to avoid a flash of the default. */
   initialPermissionMode?: PermissionMode;
   /** Called with the saved mode after a successful permission save. */
@@ -244,7 +247,11 @@ function ToolSettings({
   /** Called immediately when the selected mode changes. */
   onPermissionModeChange?: (mode: PermissionMode) => void;
 }) {
-  const [tab, setTab] = useState<ToolsTab>(initialTab);
+  const visibleTabs = tabs && tabs.length > 0 ? TABS.filter((t) => tabs.includes(t.id)) : TABS;
+  const tabsKey = tabs ? tabs.join(',') : '';
+  const pickTab = (want: ToolsTab): ToolsTab =>
+    visibleTabs.some((t) => t.id === want) ? want : (visibleTabs[0]?.id ?? 'mcp');
+  const [tab, setTab] = useState<ToolsTab>(() => pickTab(initialTab));
 
   // MCP servers
   const [servers, setServers] = useState<MCPServer[]>([]);
@@ -972,8 +979,9 @@ function ToolSettings({
   }, []);
 
   useEffect(() => {
-    setTab(initialTab);
-  }, [initialTab]);
+    setTab(pickTab(initialTab));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initialTab, tabsKey]);
 
   // parseMCPSpec reads the "command line or URL" field. A URL selects the
   // streamable HTTP transport; anything else is a command line whose first
@@ -2465,7 +2473,7 @@ function ToolSettings({
   return (
     <div className="flex h-full min-h-0 flex-col">
       <div className="shrink-0 z-10 flex gap-0.5 overflow-x-auto overflow-y-hidden border-b border-border bg-bg">
-        {TABS.map((t) => (
+        {visibleTabs.map((t) => (
           <button
             key={t.id}
             type="button"

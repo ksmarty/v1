@@ -644,3 +644,11 @@ func TestUseSkillLoadsOnlyEnabledSkill(t *testing.T) {
 		t.Fatal("use_skill must reject a skill not enabled for the project")
 	}
 }
+
+func TestMCPCallRejectsProjectDisabledServer(t *testing.T) {
+	e := newTestExecutor(t)
+	e.MCPAllowed = map[string]bool{"alpha": false}
+	if _, err := e.Execute(context.Background(), "mcp_alpha_echo", `{}`); err == nil || !strings.Contains(err.Error(), "disabled for this project") {
+		t.Fatalf("mcpCall on disabled server = %v, want a disabled error", err)
+	}
+}

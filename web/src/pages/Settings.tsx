@@ -102,7 +102,7 @@ import ToolSettings, { type ToolsTab } from '../components/ToolSettings';
 const NAV = [
   { id: 'llm', label: 'LLM & providers', icon: <IconModel className="h-4 w-4" /> },
   { id: 'credentials', label: 'Credentials', icon: <IconKey className="h-4 w-4" /> },
-  { id: 'skills', label: 'Skills', icon: <IconBookmark className="h-4 w-4" /> },
+  { id: 'skills', label: 'Skills & MCP', icon: <IconBookmark className="h-4 w-4" /> },
   { id: 'tools', label: 'Tools & permissions', icon: <IconWrench className="h-4 w-4" /> },
   { id: 'notifications', label: 'Notifications', icon: <IconAlert className="h-4 w-4" /> },
   { id: 'github', label: 'GitHub', icon: <IconGitHub className="h-4 w-4" /> },
@@ -134,15 +134,15 @@ const SETTINGS_SEARCH: {
   { id: 'sec-llm', page: 'llm', label: 'Default thinking level', hint: 'Off / low / medium / high / xhigh / max', keywords: 'thinking reasoning effort level default tokens model' },
   { id: 'sec-toon', page: 'llm', label: 'TOON', hint: 'Token-efficient tool result encoding', keywords: 'toon tokens efficient encode tool results format compact json' },
   { id: 'sec-tool-exposure', page: 'llm', label: 'Tool exposure', hint: 'All schemas up front, or search on demand', keywords: 'tool exposure search tools deferred schema context mcp extension discover on demand' },
-  { id: 'sec-tools-skills', page: 'tools', label: 'Skills', hint: 'Installable instruction sets the agent loads', keywords: 'skills marketplace install prompt instructions' },
+  { id: 'sec-tools-skills', page: 'skills', label: 'Skills', hint: 'Installable instruction sets the agent loads', keywords: 'skills marketplace install prompt instructions' },
   { id: 'sec-auto-push', page: 'llm', label: 'Auto-push new projects', hint: 'Default for newly created projects only', keywords: 'auto push commits github default new projects git remote' },
   { id: 'sec-context-threshold', page: 'llm', label: 'Context compaction', hint: 'Percent of context before auto compaction', keywords: 'context compaction threshold percent auto compact tokens' },
   { id: 'sec-turn-timeouts', page: 'llm', label: 'Turn timeouts', hint: 'Soft/hard run time limits in minutes', keywords: 'turn timeout soft hard deadline minutes abort warn run length' },
   { id: 'sec-github', page: 'github', label: 'GitHub', hint: 'Personal access token', keywords: 'github token pat repo import push auth' },
   { id: 'sec-github', page: 'github', label: 'GitHub OAuth', hint: 'OAuth App client ID', keywords: 'github oauth client id connect login' },
   { id: 'sec-vercel', page: 'vercel', label: 'Vercel', hint: 'Deploy token', keywords: 'vercel deploy token push hosting deploy' },
-  { id: 'sec-tools-mcp', page: 'tools', label: 'MCP', hint: 'Model Context Protocol servers', keywords: 'mcp servers tools context protocol connect' },
-  { id: 'sec-tools-skills', page: 'tools', label: 'Skills', hint: 'Install skills from SkillsMP', keywords: 'skills skillsmp install markdown' },
+  { id: 'sec-tools-mcp', page: 'skills', label: 'MCP', hint: 'Model Context Protocol servers', keywords: 'mcp servers tools context protocol connect' },
+  { id: 'sec-tools-skills', page: 'skills', label: 'Skills', hint: 'Install skills from SkillsMP', keywords: 'skills skillsmp install markdown' },
   { id: 'sec-tools-perms', page: 'tools', label: 'Permissions', hint: 'Approval mode, rewind approval', keywords: 'permission approve ask auto yolo tools rewind approval confirm' },
   { id: 'sec-theme', page: 'appearance', label: 'Theme', hint: 'Dark, light, custom swatches', keywords: 'theme dark light color appearance swatch applies instantly remembered account synced device' },
   { id: 'sec-chat-side', page: 'appearance', label: 'Chat side', hint: 'Chat pane left or right', keywords: 'chat side left right desktop layout appearance' },
@@ -1640,7 +1640,7 @@ const CHAT_TAB_META: Record<ChatTab, { label: string; icon: ReactNode }> = {
   terminal: { label: 'Terminal', icon: <IconTerminal className="h-4 w-4" /> },
   git: { label: 'Git', icon: <IconGitBranch className="h-4 w-4" /> },
   credentials: { label: 'Credentials', icon: <IconKey className="h-4 w-4" /> },
-  skills: { label: 'Skills', icon: <IconBookmark className="h-4 w-4" /> },
+  skills: { label: 'Skills & MCP', icon: <IconBookmark className="h-4 w-4" /> },
   memories: { label: 'Memories', icon: <IconBrain className="h-4 w-4" /> },
   github: { label: 'GitHub', icon: <IconGitHub className="h-4 w-4" /> },
   project: { label: 'Project', icon: <IconSettings className="h-4 w-4" /> },
@@ -2459,10 +2459,11 @@ export default function Settings() {
       // Admins keep it so they can reach the OIDC configuration.
       !(n.id === 'auth' && oidcUser && !isAdmin),
   );
-  // Tools deep links pick the MCP/skills/perms tab.
+  // Skills & MCP page deep links pick the skills/mcp tab; Tools & permissions
+  // picks perms when linked from search.
   const toolsSection = params.get('section');
-  const toolsInitialTab: ToolsTab =
-    toolsSection === 'skills' ? 'skills' : toolsSection === 'perms' ? 'perms' : 'mcp';
+  const toolsInitialTab: ToolsTab = toolsSection === 'perms' ? 'perms' : 'extensions';
+  const skillsInitialTab: ToolsTab = toolsSection === 'mcp' ? 'mcp' : 'skills';
   // Scroll the target section into view and flash it once the page renders.
   const sectionParam = params.get('section');
   useEffect(() => {
@@ -3149,12 +3150,12 @@ export default function Settings() {
 
         <main
           className={`flex min-h-0 flex-1 flex-col ${
-            page === 'tools' ? 'overflow-hidden' : 'fade-y overflow-y-auto overscroll-contain'
+            page === 'tools' || page === 'skills' ? 'overflow-hidden' : 'fade-y overflow-y-auto overscroll-contain'
           }`}
         >
           <div
             className={`mx-auto flex w-full max-w-3xl flex-col ${
-              page === 'tools' ? 'min-h-0 flex-1' : 'gap-4 p-4 md:p-6'
+              page === 'tools' || page === 'skills' ? 'min-h-0 flex-1' : 'gap-4 p-4 md:p-6'
             }`}
           >
             <div className={page === 'llm' ? 'flex flex-col gap-4' : 'hidden'}>
@@ -4016,8 +4017,11 @@ export default function Settings() {
         </Section>
             </div>
 
+            <div className={page === 'skills' ? 'flex min-h-0 flex-1 flex-col' : 'hidden'}>
+              <ToolSettings tabs={['mcp', 'skills']} initialTab={skillsInitialTab} />
+            </div>
             <div className={page === 'tools' ? 'flex min-h-0 flex-1 flex-col' : 'hidden'}>
-              <ToolSettings initialTab={toolsInitialTab} />
+              <ToolSettings tabs={['extensions', 'tools', 'perms']} initialTab={toolsInitialTab} />
             </div>
 
             <div className={page === 'appearance' ? 'flex flex-col gap-4' : 'hidden'}>

@@ -304,6 +304,19 @@ export interface ProjectSkill {
   enabled: boolean;
 }
 
+/** An MCP server's metadata and effective state in one project. */
+export interface ProjectMCP {
+  id: string;
+  name: string;
+  type: 'stdio' | 'http';
+  url?: string;
+  command?: string;
+  /** The server's global enabled default. */
+  globalEnabled: boolean;
+  /** Effective state in this project (project override beats the global default). */
+  enabled: boolean;
+}
+
 export interface Project {
   id: string;
   name: string;

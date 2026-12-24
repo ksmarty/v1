@@ -265,22 +265,34 @@ func NewManager(load func() []ServerConfig, opts ...Option) *Manager {
 // Sync connects to every configured server (skipping recent failures and
 // already-connected ones), disconnects removed servers and returns the union
 // of live tools as agent-ready tools namespaced mcp_<server>_<tool>.
-func (m *Manager) Sync(ctx context.Context) ([]llm.Tool, error) {
+func (m *Manager) Sync(ctx context.Context, overrides ...map[string]bool) ([]llm.Tool, error) {
 	cfgList := []ServerConfig{}
 	if m.load != nil {
 		cfgList = m.load()
+	}
+	var projectToggles map[string]bool
+	if len(overrides) > 0 {
+		projectToggles = overrides[0]
 	}
 	m.mu.Lock()
 	seen := map[string]bool{}
 	var tools []llm.Tool
 	for _, cfg := range cfgList {
 		seen[cfg.ID] = true
-		if !cfg.IsEnabled() {
-			// Disabled: never connect, and tear down a leftover connection.
-			if e := m.clients[cfg.ID]; e != nil && e.cl != nil {
-				_ = e.cl.Close()
+		enabled := cfg.IsEnabled()
+		if v, ok := projectToggles[cfg.ID]; ok {
+			enabled = v
+		}
+		if !enabled {
+			// Globally disabled: never connect, and tear down a leftover
+			// connection. A per-project disable leaves a shared connection
+			// alone so other projects keep using it.
+			if !cfg.IsEnabled() {
+				if e := m.clients[cfg.ID]; e != nil && e.cl != nil {
+					_ = e.cl.Close()
+				}
+				delete(m.clients, cfg.ID)
 			}
-			delete(m.clients, cfg.ID)
 			continue
 		}
 		e := m.clients[cfg.ID]
