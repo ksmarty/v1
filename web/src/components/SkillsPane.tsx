@@ -4,7 +4,7 @@ import { api } from '../api';
 import type { ProjectSkill } from '../types';
 import { errMsg } from '../utils';
 import { ErrorBox, Spinner } from './ui';
-import { IconBookmark } from './icons';
+import { IconGlobe, IconGlobeOff } from './icons';
 
 // Per-project skill toggles: installed skills with their effective state in
 // this project. Toggling stores an override over the skill's global default.
@@ -124,22 +124,23 @@ function SkillRow({
   const overridden = s.enabled !== s.globalEnabled;
   return (
     <li className="flex items-center gap-3 rounded-lg border border-border bg-surface px-3 py-2">
-      <IconBookmark className="h-4 w-4 shrink-0 text-dim" />
+      <span
+        className={`flex h-4 w-4 shrink-0 items-center justify-center ${s.globalEnabled ? 'text-accent' : 'text-dim'}`}
+        title={s.globalEnabled ? 'Enabled globally' : 'Disabled globally'}
+      >
+        {s.globalEnabled ? <IconGlobe className="h-4 w-4" /> : <IconGlobeOff className="h-4 w-4" />}
+      </span>
       <div className="min-w-0 flex-1">
-        <div className="flex min-w-0 flex-wrap items-center gap-2">
-          <span className="truncate text-sm font-medium text-text">{s.name}</span>
+        <div className="flex min-w-0 items-center gap-2">
+          <span className="min-w-0 flex-1 truncate text-sm font-medium text-text">{s.name}</span>
           {s.builtin && (
             <span className="shrink-0 rounded-full bg-border px-2 py-0.5 text-[10px] font-medium text-subtle">
               builtin
             </span>
           )}
-          {overridden ? (
+          {overridden && (
             <span className="shrink-0 rounded-full bg-accent/15 px-2 py-0.5 text-[10px] font-medium text-accent">
               project override
-            </span>
-          ) : (
-            <span className="shrink-0 rounded-full bg-accent/15 px-2 py-0.5 text-[10px] font-medium text-accent">
-              global {s.globalEnabled ? 'on' : 'off'}
             </span>
           )}
         </div>

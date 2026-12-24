@@ -409,6 +409,15 @@ export const IconGlobe = (p: SVGProps<SVGSVGElement>) => (
   </svg>
 );
 
+export const IconGlobeOff = (p: SVGProps<SVGSVGElement>) => (
+  <svg {...base(p)}>
+    <path d="M2 12h20" />
+    <path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20" />
+    <path d="M3 3l18 18" />
+    <circle cx="12" cy="12" r="10" />
+  </svg>
+);
+
 export const IconList = (p: SVGProps<SVGSVGElement>) => (
   <svg {...base(p)}>
     <path d="M3 6h.01" />
