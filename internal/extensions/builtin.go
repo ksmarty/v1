@@ -6,7 +6,7 @@ import "time"
 // extensions root on startup, so they behave exactly like a user's extension:
 // they can be read, edited, disabled or deleted from the settings UI.
 func Builtins() []Builtin {
-	return []Builtin{delegateBuiltin}
+	return []Builtin{delegateBuiltin, sessionResumeBuiltin}
 }
 
 // delegateBuiltin adds a sub-agent tool.

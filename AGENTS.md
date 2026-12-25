@@ -485,6 +485,17 @@ or `make dev`), then report: (1) the new stamped build version (`v1 <version>
   settles `unanswered` with reason `no_model` and no provider request at all),
   the child id reaches the host through `delegate.attach`, and a stop aborts a
   stalled child instead of waiting on it.
+- The bundled `session-resume` extension (`internal/extensions/session-resume.js`,
+  embedded by `internal/extensions/session_resume.go`) ships the
+  `resume_command` tool and the `session-resume.command` pi-durable task. The
+  tool writes a small job record and launches the command detached through a
+  sidecar runner script (stdin `/dev/null`, process-group timeout kill), then
+  returns a job id immediately. The background task polls the job until it
+  exits and submits stdout/stderr/exit status back into the originating
+  conversation with `whenBusy: "followUp"` and the deterministic request id
+  `session-resume:<jobId>`, so a sidecar restart resumes the wait and a
+  finished job never notifies twice. Job files live under
+  `SESSION_RESUME_DIR` (default `~/.local/state/v1/session-resume/jobs`).
 - Tool results are stored as JSON (the UI parses them) but re-encoded as
   TOON (spec: toon-format/spec) when fed to the model — encoder in
   `internal/agent/toon.go`, applied in `RunChat` history building. The model

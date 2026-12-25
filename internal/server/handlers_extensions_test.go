@@ -210,3 +210,40 @@ func hasExtension(body extensionListBody, id string, enabled bool) bool {
 	}
 	return false
 }
+
+// session-resume must arrive enabled and materialized on a fresh install, like
+// delegate, so background command resumption works without an extension install.
+func TestExtensionsListIncludesBundledSessionResume(t *testing.T) {
+	s, adminCookie, _ := newAuthServer(t)
+	rr := extensionsRequest(t, s, adminCookie, "GET", "/api/extensions", "")
+	if rr.Code != http.StatusOK {
+		t.Fatalf("GET /api/extensions = %d: %s", rr.Code, rr.Body.String())
+	}
+	var body extensionListBody
+	if err := json.Unmarshal(rr.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	var found bool
+	for _, ext := range body.Extensions {
+		if ext.ID != "session-resume" {
+			continue
+		}
+		found = true
+		if !ext.Enabled {
+			t.Fatal("the bundled session-resume is not enabled by default")
+		}
+		if !ext.Builtin {
+			t.Fatal("the bundled session-resume is not marked as a builtin")
+		}
+	}
+	if !found {
+		t.Fatalf("the bundled session-resume is missing from %+v", body.Extensions)
+	}
+	source, err := extensions.Read(s.extensionsRoot(), "session-resume")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(source, `const TOOL_NAME = "resume_command";`) || !strings.Contains(source, "tasks: [sessionResumeTask]") {
+		t.Fatalf("the session-resume source was not materialized correctly:\n%s", source)
+	}
+}
